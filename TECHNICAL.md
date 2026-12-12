@@ -89,7 +89,7 @@ Excel/CSV File → SheetJS (xlsx) → JavaScript Object
 
 **CSV File Handling (NEW in v2.2.0):**
 - ✅ Automatic UTF-8 encoding detection
-- ✅ Fallback to GBK/Big5 for Chinese characters
+- ⚠️ Non-UTF-8 files (e.g. GBK/Big5) are NOT transcoded: decoding falls back to a non-fatal UTF-8 decode, so such files can show garbled text and should be re-saved as UTF-8
 - ⚠️ One-time session warning on first CSV upload
 - 💡 Warning stored in `sessionStorage` (cleared on page refresh)
 
@@ -118,6 +118,8 @@ Excel/CSV File → SheetJS (xlsx) → JavaScript Object
 - Each row is an object with column letters as keys (A, B, C, ...)
 - First row (index 0) is typically headers, but user can configure this
 - All rows are preserved (no assumptions about which row is headers)
+- Merged cells (NEW in v2.3.0): SheetJS returns a merged range's value only in its top-left cell, so right after parsing, each range's value is copied into the blank cells of the range (`fillMergedCells`, driven by the sheet's `!merges`). Merged headers, vertically merged item numbers and session blocks therefore read the way Excel displays them
+- Normalization then trims leading/trailing blank rows and blank columns at the sheet edges; blank columns between data columns are kept, so an inserted blank column shows up in the diff
 
 ---
 
@@ -351,29 +353,29 @@ File B (Header Row = 1, Key Column = A):  ← Note: Same header, different colum
 
 ### Step 5.3: Build Row Maps
 
+Rows are grouped by key value: each key maps to a LIST of rows in file order (updated in v2.3.0; previously one row per key, so a duplicate key overwrote its twin and the row silently dropped out of the comparison).
+
 ```javascript
 File A: {
-  "E12345" → { row: {...}, index: 2 },
-  "E67890" → { row: {...}, index: 3 },
-  "E11111" → { row: {...}, index: 4 }
+  "E12345" → [ { row: {...}, index: 2 } ],
+  "E67890" → [ { row: {...}, index: 3 } ],
+  "E11111" → [ { row: {...}, index: 4 } ]
 }
 
 File B: {
-  "E67890" → { row: {...}, index: 2 },
-  "E12345" → { row: {...}, index: 3 },
-  "E99999" → { row: {...}, index: 4 }
+  "E67890" → [ { row: {...}, index: 2 } ],
+  "E12345" → [ { row: {...}, index: 3 } ],
+  "E99999" → [ { row: {...}, index: 4 } ]
 }
 ```
 
 ### Step 5.4: Detect Row Changes
 
 ```
-For each row key in File A:
-  ├─ If key exists in File B → MATCHED ✓
-  └─ If key NOT in File B → DELETED ❌
-
-For each row key in File B:
-  └─ If key NOT in File A → ADDED ✅
+For each key, pair its occurrences in order (1st with 1st, 2nd with 2nd, ...):
+  ├─ Paired occurrences → MATCHED ✓
+  ├─ Occurrences in File A beyond File B's count → DELETED ❌
+  └─ Occurrences in File B beyond File A's count → ADDED ✅
 ```
 
 **Example Result:**
@@ -747,15 +749,15 @@ File B Keys: { "E002" → Row 2, "E001" → Row 3, "E004" → Row 4 }
 #### 3. Row Maps
 
 ```javascript
+// One list per key value, in file order, so duplicate keys keep
+// every occurrence (v2.3.0)
 Map {
-  "E001" → {
-    row: { A: "E001", B: "John", C: "john@email.com" },
-    index: 2  // Excel row number
-  },
-  "E002" → {
-    row: { A: "E002", B: "Jane", C: "jane@email.com" },
-    index: 3
-  }
+  "E001" → [
+    { row: { A: "E001", B: "John", C: "john@email.com" }, index: 2 }
+  ],
+  "E002" → [
+    { row: { A: "E002", B: "Jane", C: "jane@email.com" }, index: 3 }
+  ]
 }
 ```
 
@@ -798,62 +800,53 @@ function findCommonColumns(headersA, headersB) {
 
 ```javascript
 function matchRowsByKey(rowsA, rowsB, keyColumn, headerRowA, headerRowB) {
-  const mapA = new Map();
-  const mapB = new Map();
-  
-  // Build map for File A
-  rowsA.forEach((row, index) => {
-    const keyValue = String(row[keyColumn] || '').trim();
-    if (keyValue) {
-      mapA.set(keyValue, {
-        row: row,
-        index: headerRowA + 1 + index  // Excel row number
-      });
-    }
-  });
-  
-  // Build map for File B
-  rowsB.forEach((row, index) => {
-    const keyValue = String(row[keyColumn] || '').trim();
-    if (keyValue) {
-      mapB.set(keyValue, {
-        row: row,
-        index: headerRowB + 1 + index  // Excel row number
-      });
-    }
-  });
-  
-  // Find matched, added, deleted rows
+  // Group rows by key value: key → list of { row, index } in file
+  // order. Duplicate keys keep every occurrence instead of
+  // overwriting each other (v2.3.0).
+  const group = (rows, headerRow) => {
+    const map = new Map();
+    rows.forEach((row, index) => {
+      const keyValue = String(row[keyColumn] || '').trim();
+      if (keyValue) {
+        if (!map.has(keyValue)) map.set(keyValue, []);
+        map.get(keyValue).push({
+          row: row,
+          index: headerRow + 1 + index  // Excel row number
+        });
+      }
+    });
+    return map;
+  };
+
+  const mapA = group(rowsA, headerRowA);
+  const mapB = group(rowsB, headerRowB);
+
+  // Pair occurrences in order (1st with 1st, 2nd with 2nd, ...);
+  // occurrences beyond the other file's count are added/deleted.
   const matched = [];
   const added = [];
   const deleted = [];
-  
-  mapA.forEach((dataA, key) => {
-    if (mapB.has(key)) {
-      matched.push({
-        key: key,
-        oldRow: dataA.index,
-        newRow: mapB.get(key).index
-      });
-    } else {
-      deleted.push({
-        key: key,
-        oldRow: dataA.index,
-        row: dataA.row
-      });
-    }
+
+  mapA.forEach((listA, key) => {
+    const listB = mapB.get(key) || [];
+    listA.forEach((dataA, i) => {
+      if (i < listB.length) {
+        matched.push({ key: key, oldRow: dataA.index, newRow: listB[i].index });
+      } else {
+        deleted.push({ key: key, oldRow: dataA.index, row: dataA.row });
+      }
+    });
   });
-  
-  mapB.forEach((dataB, key) => {
-    if (!mapA.has(key)) {
-      added.push({
-        key: key,
-        newRow: dataB.index,
-        row: dataB.row
-      });
-    }
+
+  mapB.forEach((listB, key) => {
+    const paired = mapA.has(key) ? mapA.get(key).length : 0;
+    listB.forEach((dataB, i) => {
+      if (i >= paired) {
+        added.push({ key: key, newRow: dataB.index, row: dataB.row });
+      }
+    });
   });
-  
+
   return { matched, added, deleted };
 }
 ```
@@ -861,21 +854,25 @@ function matchRowsByKey(rowsA, rowsB, keyColumn, headerRowA, headerRowB) {
 #### 3. Compare Cells
 
 ```javascript
+// The header maps are keyed by NORMALIZED header name (trimmed,
+// lowercased), so a header that changed only in letter case still
+// matches and its cells are compared (v2.3.0). Each entry keeps the
+// file's original header string for reporting.
 function compareCells(oldRow, newRow, headerToOldCol, headerToNewCol) {
   const differences = [];
   
-  headerToOldCol.forEach((oldCol, headerContent) => {
-    const newCol = headerToNewCol.get(headerContent);
+  headerToOldCol.forEach((oldEntry, normalizedHeader) => {
+    const newEntry = headerToNewCol.get(normalizedHeader);
     
-    if (newCol) {
-      const oldVal = oldRow[oldCol];
-      const newVal = newRow[newCol];
+    if (newEntry) {
+      const oldVal = oldRow[oldEntry.col];
+      const newVal = newRow[newEntry.col];
       
       if (oldVal !== newVal) {
         differences.push({
-          header: headerContent,
-          oldCol: oldCol,
-          newCol: newCol,
+          header: oldEntry.original,
+          oldCol: oldEntry.col,
+          newCol: newEntry.col,
           oldValue: oldVal,
           newValue: newVal
         });
@@ -906,7 +903,7 @@ function compareCells(oldRow, newRow, headerToOldCol, headerToNewCol) {
 |----------|--------|---------|
 | ❌ No common columns | Cannot compare rows (error shown) | File A has "ID", File B has "Code" |
 | ❌ Key Column values change | Rows treated as deleted + added | ID changes from "101" → "102" |
-| ❌ Key Column has duplicates | Only first occurrence is matched | Two rows with ID "101" |
+| ⚠️ Key Column has duplicates | Occurrences pair up in order of appearance; extra occurrences are added/deleted | Two rows with ID "101" |
 | ⚠️ Key Column is empty | Row matched by position (fallback) | ID column has blank cells |
 
 **Example:**
@@ -1049,9 +1046,10 @@ Result: Position-based matching
 
 #### Issue: Key Column may contain duplicate values
 
-**Current Behavior:**
-- Only first occurrence of each key is matched
-- Subsequent duplicates are treated as separate rows
+**Current Behavior (v2.3.0):**
+- Occurrences of each key pair up in order of appearance: the 1st occurrence in File A matches the 1st in File B, the 2nd matches the 2nd, and so on
+- Occurrences beyond the other file's count are treated as added/deleted rows
+- No row is dropped: every row of both files appears in the result exactly once
 
 **Example:**
 
@@ -1065,9 +1063,11 @@ Row 2: | E001 | John | john@new.com |
 Row 3: | E001 | Jane | jane@email.com |
 
 Result:
-// Only first "E001" (John) is matched
-// Second "E001" (Jane) treated as deleted + added
+// 1st "E001" (John) matched with 1st "E001" (John): email modified
+// 2nd "E001" (Jane) matched with 2nd "E001" (Jane): unchanged
 ```
+
+**Note:** Pairing is positional within each key, so if duplicates are reordered between versions, occurrences can pair up with the "wrong" twin and show as modified rows. A unique key column is still recommended.
 
 **Solutions:**
 1. ✅ Ensure Key Column has unique values
@@ -1106,13 +1106,13 @@ Result:
 #### Issue: CSV files may use non‑UTF‑8 encodings
 
 - Many Chinese users save CSV in GBK/GB2312, which appears garbled when read as UTF‑8.
-- The parser automatically detects UTF‑8; if decoding fails it attempts GBK/Big5 and falls back to a non‑fatal UTF‑8 decode.
+- The parser decodes CSV as UTF‑8 only. GBK/Big5 files are NOT transcoded; save the file as UTF‑8 before uploading.
 - A one‑time session warning alerts users to save their CSV as UTF‑8 if garbling occurs.
 
 **Behavior:**
-- If UTF‑8 decode succeeds without replacement characters, data is used directly.
-- If UTF‑8 fails, the parser logs a warning and retries with common alternatives.
-- If all attempts fail, an error is thrown.
+- The parser first tries a strict UTF‑8 decode; if it succeeds without replacement characters, the data is used directly.
+- If strict decoding fails, the parser falls back to a non‑fatal UTF‑8 decode and logs a warning; non‑UTF‑8 text will appear garbled in the results.
+- An error is thrown only if decoding itself fails completely.
 
 **Warning Display Logic (NEW in v2.2.0):**
 - ✅ Warning shows **only once per browser session** using `sessionStorage`
@@ -1186,7 +1186,7 @@ Result: Depends on date formatting
 #### Issue: Browser memory limitations
 
 **Current Limits:**
-- Maximum file size: 50MB
+- No file-size limit is enforced in code; the practical limit is browser memory (keep files under ~50MB as a guide)
 - Recommended: < 10MB for best performance
 - Large files (> 10MB) may cause slowness
 
@@ -1262,10 +1262,10 @@ Result: NOT matched ❌
 
 ### Optimization Strategies
 
-1. **Lazy Rendering**
-   - Don't render all rows at once
-   - Use virtual scrolling for large tables
-   - Render only visible rows
+1. **Filtered Rendering**
+   - Only changed rows are rendered by default; a "Show all rows" toggle re-renders with the full row set
+   - DOM nodes for hidden rows are never created
+   - Interleaved sort positions are precomputed once per row (single pass), not inside the sort comparator
 
 2. **Efficient Data Structures**
    - Use Map for O(1) lookups (not arrays)
@@ -1303,7 +1303,7 @@ Result: NOT matched ❌
 
 ## Conclusion
 
-Excel Differ v2.2.0 provides a robust, header-based comparison system with the following key features:
+Excel Differ v2.3.0 provides a robust, header-based comparison system with the following key features:
 
 ✅ **Flexible Header Row Selection** - Users choose where headers are located  
 ✅ **Position-Based Comparison Mode** - NEW in v2.2.0: Match rows by position when key column unavailable  
@@ -1312,7 +1312,9 @@ Excel Differ v2.2.0 provides a robust, header-based comparison system with the f
 ✅ **Accurate Row Matching** - Uses Key Column values, not positions  
 ✅ **Cell-Level Precision** - Detects individual cell changes  
 ✅ **Unified Diff View** - All changes in one table with old/new indices  
-✅ **CSV Support with Encoding Detection** - NEW in v2.2.0: UTF-8, GBK, Big5 with one-time session warning
+✅ **CSV Support with Encoding Detection** - NEW in v2.2.0: UTF-8 decoding with one-time session warning (re-save GBK/Big5 files as UTF-8)  
+✅ **Merged Cell Support** - NEW in v2.3.0: Merged ranges read the way Excel displays them  
+✅ **Duplicate Key Pairing** - NEW in v2.3.0: Repeated key values pair up in order of appearance; no row is silently dropped
 
 **Best Practices:**
 1. Ensure Key Column contains stable, unique identifiers (or use Position mode for simple lists)
@@ -1326,6 +1328,6 @@ For more information, see [README.md](README.md).
 
 ---
 
-**Version:** 2.2.0  
-**Last Updated:** February 2026  
+**Version:** 2.3.0  
+**Last Updated:** December 2026  
 **Author:** Hackett.Lai

@@ -1,7 +1,7 @@
 // excelParser.js
 // Parses Excel files (.xlsx, .xls) and CSV files into JavaScript objects using XLSX.js library
 // Converts Excel sheets into structured data with column headers (A, B, C, etc.)
-// Automatically trims leading/trailing blank rows and completely blank columns
+// Automatically trims leading/trailing blank rows and blank columns at the sheet edges
 
 /**
  * ExcelParser Class
@@ -90,7 +90,8 @@ class ExcelParser {
   /**
    * detectAndDecodeCSV(arrayBuffer)
    * Detects CSV encoding and decodes to UTF-8 string
-   * Handles UTF-8, GBK, Big5 encoding
+   * Decodes as UTF-8 only (strict first, then a non-fatal fallback);
+   * GBK/Big5 files are not transcoded and should be re-saved as UTF-8
    *
    * @param {ArrayBuffer} arrayBuffer - Raw file data
    * @returns {string} Decoded CSV text
@@ -148,6 +149,12 @@ class ExcelParser {
         blankrows: true, // Include blank rows initially
       });
 
+      // Fill merged cells BEFORE normalizing/trimming: SheetJS stores a
+      // merged range's value only in its top-left cell, so every
+      // continuation cell would otherwise parse as blank (merged headers,
+      // vertically merged item numbers, session times spanning rows, ...)
+      this.fillMergedCells(worksheet, jsonData);
+
       // Normalize AND trim data
       const processedData = this.normalizeAndTrimSheetData(jsonData);
 
@@ -163,6 +170,54 @@ class ExcelParser {
     });
 
     return result;
+  }
+
+  /**
+   * fillMergedCells(worksheet, jsonData)
+   * Copy each merged range's top-left value into all of its cells.
+   *
+   * Excel stores a merged range's value only in the top-left cell; the
+   * other cells in the range are empty in the file and SheetJS returns
+   * them as blank. Filling them makes the parsed grid match what Excel
+   * displays: a header merged across B:C reads as a value in both
+   * columns, an item number merged down five rows reads on all five
+   * rows, and a key column merged vertically gives every row its key.
+   * Only empty cells are filled, so a real value is never overwritten.
+   * CSV sheets have no merge data and are skipped.
+   *
+   * @param {Object} worksheet - SheetJS worksheet (uses '!merges'/'!ref')
+   * @param {Array<Object>} jsonData - Rows keyed by column letter
+   */
+  fillMergedCells(worksheet, jsonData) {
+    const merges = worksheet['!merges'];
+    if (!merges || merges.length === 0 || !jsonData || jsonData.length === 0) return;
+
+    // jsonData[0] corresponds to the first row of the sheet range
+    let rowOffset = 0;
+    if (worksheet['!ref']) {
+      rowOffset = XLSX.utils.decode_range(worksheet['!ref']).s.r;
+    }
+
+    merges.forEach((range) => {
+      const startRowIndex = range.s.r - rowOffset;
+      if (startRowIndex < 0 || startRowIndex >= jsonData.length) return;
+
+      const value = jsonData[startRowIndex]?.[this.getColumnName(range.s.c)];
+      if (value === null || value === undefined) return;
+
+      for (let r = range.s.r; r <= range.e.r; r++) {
+        const rowIndex = r - rowOffset;
+        if (rowIndex < 0 || rowIndex >= jsonData.length) continue;
+
+        const row = jsonData[rowIndex];
+        for (let c = range.s.c; c <= range.e.c; c++) {
+          const letter = this.getColumnName(c);
+          if (row[letter] === null || row[letter] === undefined) {
+            row[letter] = value;
+          }
+        }
+      }
+    });
   }
 
   /**
@@ -237,8 +292,10 @@ class ExcelParser {
       console.log(`🧹 Trimmed ${trailingRowsRemoved} trailing blank rows`);
     }
 
-    // Step 4: Trim completely blank columns
-    const finalData = this.trimCompletelyBlankColumns(afterTrailingTrim);
+    // Step 4: Trim blank columns at the edges only. Interior blank
+    // columns are KEPT: a blank column inserted between data columns is
+    // itself a difference the user should see in the comparison.
+    const finalData = this.trimEdgeBlankColumns(afterTrailingTrim);
 
     const totalRowsRemoved = normalized.length - finalData.length;
     if (totalRowsRemoved > 0) {
@@ -249,38 +306,44 @@ class ExcelParser {
   }
 
   /**
-   * trimCompletelyBlankColumns(data)
-   * Remove completely blank columns (all rows are blank columns).
+   * trimEdgeBlankColumns(data)
+   * Remove completely blank columns (header and every cell blank) only
+   * at the left and right edges of the sheet, where they are just empty
+   * margin (a used range widened by stray formatting). Interior blank
+   * columns are kept: a blank column sitting between data columns is
+   * real structure, e.g. a column inserted in the new version, and the
+   * diff should show it as an added/deleted column.
    */
-  trimCompletelyBlankColumns(data) {
+  trimEdgeBlankColumns(data) {
     if (!data || data.length === 0) return data;
 
     const allColumns = this.getAllColumns(data);
-    const nonBlankColumns = [];
 
-    // Check each column
-    allColumns.forEach((col) => {
-      const hasData = data.some((row) => {
+    const isBlankColumn = (col) =>
+      !data.some((row) => {
         const cell = row[col];
         if (cell === null || cell === undefined || cell === '') return false;
         if (typeof cell === 'string' && cell.trim() === '') return false;
         return true;
       });
 
-      if (hasData) {
-        nonBlankColumns.push(col);
-      }
-    });
+    let first = 0;
+    while (first < allColumns.length && isBlankColumn(allColumns[first])) first++;
 
-    const trimmedCount = allColumns.length - nonBlankColumns.length;
-    if (trimmedCount > 0) {
-      console.log(`🧹 Trimmed ${trimmedCount} completely blank columns`);
-    }
+    let last = allColumns.length - 1;
+    while (last >= first && isBlankColumn(allColumns[last])) last--;
 
-    // Rebuild data with only non-blank columns
+    // Whole sheet blank, or nothing to trim: leave the data untouched
+    if (first > last || (first === 0 && last === allColumns.length - 1)) return data;
+
+    const keptColumns = allColumns.slice(first, last + 1);
+    const trimmedCount = allColumns.length - keptColumns.length;
+    console.log(`🧹 Trimmed ${trimmedCount} blank edge columns`);
+
+    // Rebuild data with only the kept columns
     return data.map((row) => {
       const trimmedRow = {};
-      nonBlankColumns.forEach((col) => {
+      keptColumns.forEach((col) => {
         trimmedRow[col] = row[col] ?? null;
       });
       return trimmedRow;

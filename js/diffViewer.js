@@ -10,7 +10,7 @@
  * - Implement interleaved sorting: deleted rows inserted before next new row position
  */
 
-import DiffEngine from './diffEngine.js';
+import DiffEngine from './diffEngine.js?v=230';
 
 /**
  * DiffViewer Class
@@ -24,6 +24,13 @@ class DiffViewer {
     this.diffResults = null; // Comparison results from DiffEngine
     this.changedCells = []; // Array of all changed cells for navigation
     this.currentChangeIndex = -1; // Current position in change navigation
+    this.changedRows = []; // Array of changed rows for row-level navigation (N/P)
+    this.currentRowIndex = -1; // Current position in row navigation
+    this.navMode = 'row'; // 'row' (arrow keys) or 'cell' (Shift + arrow keys)
+    this.showAllRows = false; // false = show changed rows only (default)
+    this.lastRender = null; // Last render request, so the show-all toggle can re-render
+    this.tooltipEl = null; // Singleton tooltip element (delegated, positioned once per cell)
+    this.tooltipCell = null; // Cell the tooltip is currently shown for
   }
 
   /**
@@ -66,6 +73,7 @@ class DiffViewer {
     // Setup event listeners
     this.setupSheetChangeListeners();
     this.setupChangeNavigation();
+    this.setupShowAllToggle();
 
     console.log('✅ DiffViewer initialized');
   }
@@ -158,9 +166,14 @@ class DiffViewer {
       return;
     }
 
-    // Extract headers from both sheets
-    const headersA = sheetA[headerIndexA] ? Object.values(sheetA[headerIndexA]).filter((h) => h && String(h).trim()) : [];
-    const headersB = sheetB[headerIndexB] ? Object.values(sheetB[headerIndexB]).filter((h) => h && String(h).trim()) : [];
+    // Extract headers from both sheets as { name, col } entries carrying
+    // each header's REAL column letter. Blank headers are left out of the
+    // list, but they must not shift the letters of the columns after
+    // them: the old code filtered blanks out of a values array and then
+    // computed letters from the filtered positions, which turned
+    // "Speaker" (column F) into E whenever a blank header sat before it.
+    const headersA = sheetA[headerIndexA] ? this.getHeaderEntries(sheetA[headerIndexA]) : [];
+    const headersB = sheetB[headerIndexB] ? this.getHeaderEntries(sheetB[headerIndexB]) : [];
 
     // Find common columns between both sheets
     const commonColumns = this.findCommonColumns(headersA, headersB);
@@ -194,7 +207,11 @@ class DiffViewer {
         if (!col.name) return;
 
         const option = document.createElement('option');
-        option.value = col.colIndex;
+        // The value carries EACH file's own letter for this column
+        // ("G|H"): columns are matched by name, so the same logical
+        // column can sit at different letters in the two files, and
+        // key matching must read each file with its own letter.
+        option.value = `${col.indexA}|${col.indexB}`;
         option.textContent = col.name;
 
         // Auto-select columns named "email", "code", or "id"
@@ -209,9 +226,77 @@ class DiffViewer {
 
       // If no auto-selection, default to first common column
       if (!autoSelected && commonColumns.length > 0) {
-        keyColumnSelect.value = commonColumns[0].colIndex;
+        keyColumnSelect.value = `${commonColumns[0].indexA}|${commonColumns[0].indexB}`;
       }
     }
+  }
+
+  /**
+   * getHeaderEntries(headerRow)
+   * Build the header list for a header row object (keyed by column
+   * letter): one { name, col } entry per non-blank header, in column
+   * order, with duplicate names made unique by occurrence ("Session
+   * Time", "Session Time (2)", ...) via uniquifyHeaderRow, so a
+   * duplicated header stays selectable instead of being dropped.
+   *
+   * @param {Object} headerRow - Header row keyed by column letter
+   * @returns {Array<Object>} Array of { name, col }
+   */
+  getHeaderEntries(headerRow) {
+    const unique = this.uniquifyHeaderRow(headerRow);
+
+    return Object.keys(unique)
+      .sort((a, b) => a.length - b.length || a.localeCompare(b))
+      .filter((col) => String(unique[col] || '').trim())
+      .map((col) => ({ name: String(unique[col]).trim(), col }));
+  }
+
+  /**
+   * uniquifyHeaderRow(headerRow)
+   * Return a copy of a header row (object keyed by column letter) in
+   * which duplicate header names are made unique by occurrence: the
+   * first "Session Time" keeps its name, the second becomes
+   * "Session Time (2)", and so on. Counting is case-insensitive and
+   * names are trimmed first; blank headers stay blank. Applying it
+   * twice is a no-op. Same rule as DiffEngine.uniquifyHeaderRow, so the
+   * dropdown, the engine and the rendered table all use identical names
+   * for the same logical column.
+   *
+   * @param {Object} headerRow - Header row keyed by column letter
+   * @returns {Object} New header row object with unique names
+   */
+  uniquifyHeaderRow(headerRow) {
+    if (!headerRow) return headerRow;
+
+    const result = {};
+    const counts = new Map();
+    const used = new Set();
+
+    Object.keys(headerRow).forEach((col) => {
+      const raw = headerRow[col];
+      const name = String(raw || '').trim();
+
+      if (!name) {
+        result[col] = raw;
+        return;
+      }
+
+      const key = name.toLowerCase();
+      let n = (counts.get(key) || 0) + 1;
+      let unique = n === 1 ? name : `${name} (${n})`;
+
+      // Guard against a literal header that already looks suffixed
+      while (used.has(unique.toLowerCase())) {
+        n++;
+        unique = `${name} (${n})`;
+      }
+
+      counts.set(key, n);
+      used.add(unique.toLowerCase());
+      result[col] = unique;
+    });
+
+    return result;
   }
 
   /**
@@ -219,41 +304,26 @@ class DiffViewer {
    * Find columns that exist in both sheets with matching names (case-insensitive)
    * Returns array of common columns with their names and column letters
    *
-   * @param {Array<string>} headersA - Headers from first sheet
-   * @param {Array<string>} headersB - Headers from second sheet
+   * @param {Array<Object>} headersA - Header entries { name, col } from first sheet
+   * @param {Array<Object>} headersB - Header entries { name, col } from second sheet
    * @returns {Array<Object>} Array of common columns with { name, colIndex, indexA, indexB }
    */
   findCommonColumns(headersA, headersB) {
     const commonColumns = [];
 
-    headersA.forEach((headerA, indexA) => {
-      if (!headerA) return;
-      const trimmedA = String(headerA).trim();
-      if (!trimmedA) return;
+    headersA.forEach(({ name, col }) => {
+      const normalizedA = name.toLowerCase();
 
-      const normalizedA = trimmedA.toLowerCase();
+      const match = headersB.find(({ name: nameB }) => nameB.toLowerCase() === normalizedA);
 
-      headersB.forEach((headerB, indexB) => {
-        if (!headerB) return;
-        const trimmedB = String(headerB).trim();
-        if (!trimmedB) return;
-
-        const normalizedB = trimmedB.toLowerCase();
-
-        // Case-insensitive match
-        if (normalizedA === normalizedB) {
-          const alreadyExists = commonColumns.some((col) => col.name === trimmedA);
-
-          if (!alreadyExists) {
-            commonColumns.push({
-              name: trimmedA,
-              colIndex: this.getColumnLetter(indexA),
-              indexA: indexA,
-              indexB: indexB,
-            });
-          }
-        }
-      });
+      if (match) {
+        commonColumns.push({
+          name: name,
+          colIndex: col,
+          indexA: col,
+          indexB: match.col,
+        });
+      }
     });
 
     return commonColumns;
@@ -448,17 +518,21 @@ class DiffViewer {
       console.log('🔢 Using row position matching');
       this.compareByRowPosition(sheetA, sheetB, selectedHeaderA, selectedHeaderB);
     } else {
-      // Key-based matching
-      console.log(`🔑 Using key column: ${selectedKeyColumn}`);
+      // Key-based matching. The dropdown value is "colA|colB": the key
+      // column is matched by name and can sit at a different letter in
+      // each file, so each side keeps its own letter from here on.
+      const [keyColA, keyColB] = selectedKeyColumn.split('|');
+      const keyColumns = { colA: keyColA, colB: keyColB || keyColA };
+      console.log(`🔑 Using key columns: ${keyColumns.colA} (A) / ${keyColumns.colB} (B)`);
 
       const diffEngine = new DiffEngine();
-      const singleSheetDiff = diffEngine.compareSheets(sheetA, sheetB, selectedKeyColumn, selectedHeaderA, selectedHeaderB);
+      const singleSheetDiff = diffEngine.compareSheets(sheetA, sheetB, keyColumns, selectedHeaderA, selectedHeaderB);
 
       singleSheetDiff.sheetName = `${selectedSheetA} vs ${selectedSheetB}`;
       singleSheetDiff.headerRowA = selectedHeaderA;
       singleSheetDiff.headerRowB = selectedHeaderB;
 
-      this.renderUnifiedTable(singleSheetDiff, selectedKeyColumn);
+      this.renderUnifiedTable(singleSheetDiff, keyColumns);
     }
   }
 
@@ -481,7 +555,17 @@ class DiffViewer {
       return data;
     }
 
-    return data.slice(headerIndex);
+    const adjusted = data.slice(headerIndex);
+
+    // Make the header row's names unique (see uniquifyHeaderRow) so
+    // name-keyed column matching downstream cannot collapse duplicate
+    // headers into one column. The sliced array is new, and the header
+    // row is replaced by a copy, so the stored parsed data is untouched.
+    if (adjusted.length > 0) {
+      adjusted[0] = this.uniquifyHeaderRow(adjusted[0]);
+    }
+
+    return adjusted;
   }
 
   /**
@@ -500,6 +584,9 @@ class DiffViewer {
       return;
     }
 
+    // Remember this render so the "Show all rows" toggle can re-run it
+    this.lastRender = { mode: 'key', sheetDiff, keyColumn };
+
     container.innerHTML = '';
 
     const table = document.createElement('table');
@@ -516,9 +603,64 @@ class DiffViewer {
     wrapper.appendChild(table);
 
     container.appendChild(wrapper);
+    this.applyColumnWidths(table);
 
-    this.collectChangedCells();
+    if (tbody.children.length === 0) {
+      const msg = document.createElement('p');
+      msg.className = 'no-changes-message';
+      msg.textContent = this.showAllRows
+        ? 'No data rows to display.'
+        : 'No changed rows. Turn on "Show all rows" to see the full table.';
+      container.appendChild(msg);
+    }
+
+    this.syncShowAllToggle();
+    this.collectChanges();
     this.setupCellClickNavigation();
+    this.setupTooltipDelegation();
+  }
+
+  /**
+   * setupShowAllToggle()
+   * Bind the "Show all rows" checkbox. Default is off: only changed rows
+   * are rendered, which keeps large sheets fast.
+   */
+  setupShowAllToggle() {
+    const toggle = document.getElementById('showAllRowsToggle');
+    if (!toggle) return;
+
+    toggle.checked = this.showAllRows;
+    toggle.onchange = () => {
+      this.showAllRows = toggle.checked;
+      this.rerenderLast();
+    };
+  }
+
+  /**
+   * syncShowAllToggle()
+   * Keep the checkbox in step with the current filter state
+   */
+  syncShowAllToggle() {
+    const toggle = document.getElementById('showAllRowsToggle');
+    if (toggle) toggle.checked = this.showAllRows;
+  }
+
+  /**
+   * rerenderLast()
+   * Re-run the most recent render (used when the show-all toggle changes)
+   */
+  rerenderLast() {
+    if (!this.lastRender) return;
+
+    if (this.lastRender.mode === 'key') {
+      this.renderUnifiedTable(this.lastRender.sheetDiff, this.lastRender.keyColumn);
+    } else {
+      this.renderUnifiedTableByPosition(
+        this.lastRender.sheetDiff,
+        this.lastRender.headerRowA,
+        this.lastRender.headerRowB
+      );
+    }
   }
 
   /**
@@ -548,8 +690,14 @@ class DiffViewer {
 
         if (row === clickedRow && cell === clickedCell) {
           this.currentChangeIndex = i;
+
+          // Keep the row position in sync, so N/P continues from this row
+          const rowIdx = this.changedRows.findIndex((r) => r.row === clickedRow);
+          if (rowIdx >= 0) this.currentRowIndex = rowIdx;
+
+          this.navMode = 'row';
           this.updateNavigationUI();
-          this.scrollToChange();
+          this.scrollToChange(clickedCell);
           return;
         }
       }
@@ -718,6 +866,12 @@ class DiffViewer {
         colLabel = `−${col.oldCol}`;
       }
 
+      // Blank columns render narrow (see styles.css): the letter in
+      // this row already identifies the column
+      if (col.header === '(Blank Column)') {
+        th.classList.add('blank-column');
+      }
+
       th.textContent = colLabel;
       tr1.appendChild(th);
     });
@@ -734,13 +888,117 @@ class DiffViewer {
         th.className = 'col-deleted';
       }
 
-      th.textContent = col.header;
+      if (col.header === '(Blank Column)') {
+        // No name to show: keep the cell empty (the letter row above
+        // identifies the column) and put the label in the tooltip
+        th.classList.add('blank-column');
+        th.title = '(Blank Column)';
+        th.textContent = '';
+      } else {
+        th.textContent = col.header;
+      }
+
       tr2.appendChild(th);
     });
 
     thead.appendChild(tr1);
     thead.appendChild(tr2);
     return thead;
+  }
+
+  /**
+   * applyColumnWidths(table)
+   * Fit each column to its content, capped at 400px, and pin the result
+   * with a colgroup + table-layout: fixed:
+   * - Widths are measured with a canvas using the table's own font, over
+   *   the header name and every rendered cell's text (only rendered rows
+   *   exist in the DOM, so widths always fit what is on screen; toggling
+   *   "Show all rows" re-renders and re-measures).
+   * - Index (Old/New) and blank columns keep fixed narrow widths and do
+   *   not take part in the distribution below.
+   * - If the fitted table is narrower than the container, the leftover
+   *   space is shared equally between the data columns so the table
+   *   fills the available width. If it is wider, it scrolls as before.
+   *
+   * @param {HTMLTableElement} table - The built (and attached) table
+   */
+  applyColumnWidths(table) {
+    const theadRows = table.querySelectorAll('thead tr');
+    if (theadRows.length < 2 || !table.tBodies[0]) return;
+
+    const letterCells = theadRows[0].children; // 2 index th + 1 th per column
+    const nameCells = theadRows[1].children; // 1 th per data column
+    const colCount = letterCells.length;
+    if (colCount <= 2) return;
+
+    const MAX_W = 400;
+    const MIN_W = 48;
+    const BLANK_W = 58;
+    const INDEX_W = 56;
+    const PAD = 24; // cell padding (10px x 2) + borders + slack
+
+    if (!this._measureCtx) {
+      this._measureCtx = document.createElement('canvas').getContext('2d');
+    }
+    const ctx = this._measureCtx;
+    const cellFont = getComputedStyle(table).font;
+    const headerFont = `600 ${cellFont}`;
+
+    const widths = [INDEX_W, INDEX_W];
+    const fixed = [true, true]; // index columns never join the distribution
+    for (let i = 2; i < colCount; i++) {
+      const isBlank = letterCells[i].classList.contains('blank-column');
+      fixed.push(isBlank);
+      if (isBlank) {
+        widths.push(BLANK_W);
+        continue;
+      }
+      ctx.font = headerFont;
+      const headerW = ctx.measureText(nameCells[i - 2].textContent || '').width;
+      widths.push(Math.min(MAX_W, Math.max(MIN_W, Math.ceil(headerW) + PAD)));
+    }
+
+    ctx.font = cellFont;
+    const rows = table.tBodies[0].rows;
+    for (let r = 0; r < rows.length; r++) {
+      const cells = rows[r].cells;
+      for (let c = 2; c < colCount; c++) {
+        if (fixed[c]) continue;
+        const td = cells[c];
+        if (!td) continue;
+        const text = (td.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        const w = Math.ceil(ctx.measureText(text).width) + PAD;
+        if (w > widths[c]) widths[c] = Math.min(MAX_W, w);
+      }
+    }
+
+    let total = widths.reduce((sum, w) => sum + w, 0);
+    const container = document.getElementById('unifiedTableContainer');
+    const available = container ? container.clientWidth - 2 : 0; // wrapper borders
+    if (available > total) {
+      const flexCols = [];
+      for (let c = 2; c < colCount; c++) {
+        if (!fixed[c]) flexCols.push(c);
+      }
+      if (flexCols.length > 0) {
+        const extra = (available - total) / flexCols.length;
+        flexCols.forEach((c) => {
+          widths[c] += extra;
+        });
+        total = available;
+      }
+    }
+
+    const colgroup = document.createElement('colgroup');
+    widths.forEach((w) => {
+      const col = document.createElement('col');
+      col.style.width = `${Math.round(w)}px`;
+      colgroup.appendChild(col);
+    });
+    table.insertBefore(colgroup, table.firstChild);
+    table.classList.add('fixed-widths');
+    table.style.width = `${Math.round(total)}px`;
   }
 
   /**
@@ -758,18 +1016,8 @@ class DiffViewer {
     const allRows = this.getAllRows(sheetDiff, keyColumn);
     const unifiedColumns = this.getUnifiedColumns(sheetDiff);
     const cellChanges = this.buildCellChangeMap(sheetDiff.differences);
-    const rowChanges = this.buildRowChangeMap(sheetDiff.rowChanges);
-
-    console.log('🔍 Row Changes Map:');
-    rowChanges.forEach((change, key) => {
-      console.log(`   Key: "${key}" → Type: ${change.type}`);
-    });
 
     allRows.forEach((rowInfo) => {
-      const tr = document.createElement('tr');
-
-      console.log(`🔑 Processing row: key="${rowInfo.key}", originalKey="${rowInfo.originalKey}", oldIndex=${rowInfo.oldIndex}, newIndex=${rowInfo.newIndex}`);
-
       // Determine row type by presence of old/new index
       let rowType = null;
 
@@ -781,7 +1029,28 @@ class DiffViewer {
         rowType = 'added';
       }
 
-      console.log(`   ✅ Row type: ${rowType}`);
+      // Compute cell values first (no DOM yet), so unchanged rows can be
+      // skipped cheaply when "Show all rows" is off. DOM nodes for skipped
+      // rows are never created, which is what keeps large sheets fast.
+      // Note: the cell-change map is keyed by the OLD row index (the engine
+      // records the old row number), so look changes up by oldIndex first.
+      // Looking up by newIndex first missed the highlight whenever a matched
+      // row had moved to a different position in the new file.
+      const cellVals = unifiedColumns.map((col) => {
+        const oldValue = col.oldCol ? rowInfo.oldRow?.[col.oldCol] ?? null : null;
+        const newValue = col.newCol ? rowInfo.newRow?.[col.newCol] ?? null : null;
+        const cellKey = `${rowInfo.oldIndex ?? rowInfo.newIndex}-${String(col.header || '').trim().toLowerCase()}`;
+        const cellDiff = cellChanges.get(cellKey);
+        return { col, oldValue, newValue, cellDiff };
+      });
+
+      const rowChanged =
+        rowType !== 'matched' ||
+        cellVals.some(({ oldValue, newValue }) => (oldValue ?? '') !== (newValue ?? ''));
+
+      if (!this.showAllRows && !rowChanged) return;
+
+      const tr = document.createElement('tr');
 
       // Apply row-level styling
       if (rowType === 'added') {
@@ -789,6 +1058,7 @@ class DiffViewer {
       } else if (rowType === 'deleted') {
         tr.className = 'row-deleted';
       }
+      tr.dataset.rowType = rowType;
 
       // Old Index column
       const tdOldIdx = document.createElement('td');
@@ -803,21 +1073,8 @@ class DiffViewer {
       tr.appendChild(tdNewIdx);
 
       // Render data cells
-      unifiedColumns.forEach((col) => {
+      cellVals.forEach(({ col, oldValue, newValue, cellDiff }) => {
         const td = document.createElement('td');
-
-        const oldValue = col.oldCol ? rowInfo.oldRow?.[col.oldCol] : null;
-        const newValue = col.newCol ? rowInfo.newRow?.[col.newCol] : null;
-
-        const cellKey = `${rowInfo.newIndex || rowInfo.oldIndex}-${col.header}`;
-        const cellDiff = cellChanges.get(cellKey);
-
-        // 🆕 Build tooltip data
-        const tooltipData = {
-          header: col.header,
-          oldCell: col.oldCol && rowInfo.oldIndex ? `${col.oldCol}${rowInfo.oldIndex}` : null,
-          newCell: col.newCol && rowInfo.newIndex ? `${col.newCol}${rowInfo.newIndex}` : null,
-        };
 
         if (cellDiff) {
           // Cell value changed
@@ -851,8 +1108,16 @@ class DiffViewer {
           td.innerHTML = this.formatValue(newValue || oldValue);
         }
 
-        // 🆕 Attach tooltip on hover
-        this.attachCellTooltip(td, tooltipData);
+        // Blank columns render narrow (see styles.css)
+        if (col.header === '(Blank Column)') {
+          td.classList.add('blank-column-cell');
+        }
+
+        // Tooltip data lives in dataset attributes; a single delegated
+        // listener on the table reads them (no per-cell listeners).
+        td.dataset.header = col.header;
+        if (col.oldCol && rowInfo.oldIndex) td.dataset.oldCell = `${col.oldCol}${rowInfo.oldIndex}`;
+        if (col.newCol && rowInfo.newIndex) td.dataset.newCell = `${col.newCol}${rowInfo.newIndex}`;
 
         tr.appendChild(td);
       });
@@ -888,19 +1153,34 @@ class DiffViewer {
     const headerRowA = sheetDiff.headerRowA || 1;
     const headerRowB = sheetDiff.headerRowB || 1;
 
+    // The key column can sit at a different letter in each file:
+    // old rows are read with file A's letter, new rows with file B's.
+    // A plain string is still accepted and used for both sides.
+    const keyColA = keyColumn && typeof keyColumn === 'object' ? keyColumn.colA || 'A' : keyColumn || 'A';
+    const keyColB = keyColumn && typeof keyColumn === 'object' ? keyColumn.colB || keyColA : keyColA;
+
     const oldDataRows = sheetDiff.oldData.slice(1); // Exclude header row
     const newDataRows = sheetDiff.newData.slice(1); // Exclude header row
 
     // ====================================
     // Phase 1: Process Old File Rows
     // ====================================
+    // Duplicate keys get one map slot per occurrence (slot key = the
+    // key value for the 1st occurrence, key + separator + n for the
+    // n-th), so a repeated key can no longer overwrite its twin and
+    // silently drop a row from the table. Phase 2 fills the slots in
+    // the same order, pairing 1st with 1st, 2nd with 2nd, and so on.
+    const oldKeyCounts = new Map();
     oldDataRows.forEach((row, index) => {
-      const keyValue = String(row[keyColumn] || '').trim();
+      const keyValue = String(row[keyColA] || '').trim();
       const excelRowNumber = headerRowA + 1 + index; // Convert to Excel row number
 
       if (keyValue) {
-        // Non-blank key: Use key value as map key
-        rowMap.set(keyValue, {
+        // Non-blank key: one slot per occurrence of the value
+        const n = (oldKeyCounts.get(keyValue) || 0) + 1;
+        oldKeyCounts.set(keyValue, n);
+        const slotKey = n === 1 ? keyValue : `${keyValue}\u0001${n}`;
+        rowMap.set(slotKey, {
           key: keyValue,
           originalKey: keyValue,
           oldRow: row,
@@ -926,18 +1206,24 @@ class DiffViewer {
     // ====================================
     // Phase 2: Process New File Rows
     // ====================================
+    const newKeyCounts = new Map();
     newDataRows.forEach((row, index) => {
-      const keyValue = String(row[keyColumn] || '').trim();
+      const keyValue = String(row[keyColB] || '').trim();
       const excelRowNumber = headerRowB + 1 + index;
 
       if (keyValue) {
-        // Non-blank key: Match with existing row or create new
-        if (rowMap.has(keyValue)) {
-          const existing = rowMap.get(keyValue);
+        // Non-blank key: fill this occurrence's slot (see Phase 1), or
+        // create the slot as an added row when the old file has fewer
+        // occurrences of this key
+        const n = (newKeyCounts.get(keyValue) || 0) + 1;
+        newKeyCounts.set(keyValue, n);
+        const slotKey = n === 1 ? keyValue : `${keyValue}\u0001${n}`;
+        if (rowMap.has(slotKey)) {
+          const existing = rowMap.get(slotKey);
           existing.newRow = row;
           existing.newIndex = excelRowNumber;
         } else {
-          rowMap.set(keyValue, {
+          rowMap.set(slotKey, {
             key: keyValue,
             originalKey: keyValue,
             oldRow: null,
@@ -997,75 +1283,75 @@ class DiffViewer {
     // ====================================
     // Phase 3: Interleaved Sorting
     // ====================================
-    rows.sort((a, b) => {
-      const getType = (row) => {
-        if (row.oldIndex !== null && row.newIndex !== null) return 'matched';
-        if (row.oldIndex === null && row.newIndex !== null) return 'added';
-        if (row.oldIndex !== null && row.newIndex === null) return 'deleted';
-        return 'unknown';
-      };
+    // Precompute each row's display position ONCE, then sort on the cached
+    // key. The old comparator recomputed the position inside every
+    // comparison, and each computation re-filtered and re-sorted the whole
+    // row list, which made large sheets hang.
+    const typePriority = {
+      deleted: 0,
+      matched: 1,
+      added: 2,
+      unknown: 3,
+    };
 
-      const typeA = getType(a);
-      const typeB = getType(b);
+    const getRowType = (row) => {
+      if (row.oldIndex !== null && row.newIndex !== null) return 'matched';
+      if (row.oldIndex === null && row.newIndex !== null) return 'added';
+      if (row.oldIndex !== null && row.newIndex === null) return 'deleted';
+      return 'unknown';
+    };
 
-      // Calculate display position for sorting
-      const getDisplayPosition = (row, type) => {
-        if (type === 'matched' || type === 'added') {
-          // Matched/Added: Use newIndex directly (scaled up)
-          return row.newIndex * 1000;
-        } else if (type === 'deleted') {
-          // Deleted: Find next new row after this old position
-          const newIndexes = rows
-            .filter((r) => r.newIndex !== null)
-            .map((r) => r.newIndex)
-            .sort((x, y) => x - y);
+    // Matched rows in OLD-file order: a deleted row belongs next to its
+    // old-file neighbours, so its anchor is the first surviving row that
+    // followed it in the old file (or the last one that preceded it).
+    // Searching in new-file order instead picks whichever survivor moved
+    // earliest in the new file, which teleports deleted rows to unrelated
+    // places whenever rows were reordered.
+    const matchedByOld = rows
+      .filter((r) => r.oldIndex !== null && r.newIndex !== null)
+      .sort((a, b) => a.oldIndex - b.oldIndex);
 
-          // Find next new row whose old position is after this deleted row
-          const nextNewIndex = newIndexes.find((idx) => {
-            const matchedRow = rows.find((r) => r.newIndex === idx && r.oldIndex !== null);
-            if (matchedRow && matchedRow.oldIndex > row.oldIndex) {
-              return true;
-            }
-            return false;
-          });
+    const allNewIndexes = rows.filter((r) => r.newIndex !== null).map((r) => r.newIndex);
+    const maxNewIndex = allNewIndexes.length ? Math.max(...allNewIndexes) : 0;
 
-          if (nextNewIndex !== undefined) {
-            // Insert before next new row
-            return nextNewIndex * 1000 - 500 + (row.oldIndex % 1000);
-          } else {
-            // No next new row: Append at end
-            return (Math.max(...newIndexes, 0) + 1) * 1000 + row.oldIndex;
-          }
+    rows.forEach((row) => {
+      const type = getRowType(row);
+      row._rowType = type;
+
+      if (type === 'matched' || type === 'added') {
+        // Matched/Added: Use newIndex directly (scaled up)
+        row._sortKey = row.newIndex * 1000;
+      } else if (type === 'deleted') {
+        // Deleted: place just before its immediate old-file successor;
+        // if it has none, just after its immediate old-file predecessor
+        // (the last surviving row in old-file order); if no row survived
+        // at all, append at the end. Deleted rows sharing an anchor keep
+        // their old-file order via the tie-breaker below.
+        const next = matchedByOld.find((r) => r.oldIndex > row.oldIndex);
+        if (next) {
+          row._sortKey = next.newIndex * 1000 - 500;
+        } else {
+          const prev = matchedByOld[matchedByOld.length - 1];
+          row._sortKey = prev ? prev.newIndex * 1000 + 500 : (maxNewIndex + 1) * 1000;
         }
-        return Infinity;
-      };
+      } else {
+        row._sortKey = Infinity;
+      }
+    });
 
-      const posA = getDisplayPosition(a, typeA);
-      const posB = getDisplayPosition(b, typeB);
-
-      if (posA !== posB) {
-        return posA - posB;
+    rows.sort((a, b) => {
+      if (a._sortKey !== b._sortKey) {
+        return a._sortKey - b._sortKey;
       }
 
-      // Tie-breaker: deleted first, then matched, then added
-      const typePriority = {
-        deleted: 0,
-        matched: 1,
-        added: 2,
-        unknown: 3,
-      };
-
-      return typePriority[typeA] - typePriority[typeB];
+      // Tie-breaker: deleted first, then matched, then added; rows of
+      // the same type sharing an anchor keep their old-file order
+      const byType = typePriority[a._rowType] - typePriority[b._rowType];
+      if (byType !== 0) return byType;
+      return (a.oldIndex || 0) - (b.oldIndex || 0) || (a.newIndex || 0) - (b.newIndex || 0);
     });
 
     console.log('✅ Rows sorted with interleaved deleted rows');
-
-    // Debug: Show final order
-    console.log('🔍 Final row order:');
-    rows.forEach((row, idx) => {
-      const type = row.oldIndex && row.newIndex ? 'matched' : !row.oldIndex && row.newIndex ? 'added' : 'deleted';
-      console.log(`  ${idx + 1}. [${type}] Key=${row.key}, Old=${row.oldIndex}, New=${row.newIndex}`);
-    });
 
     return rows;
   }
@@ -1141,7 +1427,11 @@ class DiffViewer {
   buildCellChangeMap(differences) {
     const map = new Map();
     differences.forEach((diff) => {
-      const key = `${diff.row}-${diff.header}`;
+      // The header part is normalized (trimmed, lowercased): the engine
+      // records file A's header string, while the unified column list
+      // displays file B's, and the two can differ in case. The body
+      // builders normalize their lookup keys the same way.
+      const key = `${diff.row}-${String(diff.header || '').trim().toLowerCase()}`;
       map.set(key, diff);
     });
     return map;
@@ -1165,7 +1455,7 @@ class DiffViewer {
   /**
    * setupChangeNavigation()
    * Setup keyboard shortcuts and button handlers for change navigation
-   * Keyboard: 'N' = next, 'P' = previous
+   * Keyboard: Right arrow = next, Left arrow = previous
    */
   setupChangeNavigation() {
     const prevBtn = document.getElementById('prevChangeBtn');
@@ -1185,7 +1475,8 @@ class DiffViewer {
   /**
    * setupKeyboardShortcuts()
    * Setup keyboard event listeners for change navigation
-   * P = previous change, N = next change
+   * Left/Right arrows = previous/next changed ROW (default)
+   * Shift + Left/Right arrows = previous/next changed CELL
    */
   setupKeyboardShortcuts() {
     if (this.keyboardHandler) {
@@ -1193,17 +1484,28 @@ class DiffViewer {
     }
 
     this.keyboardHandler = (e) => {
-      const isTyping = ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
-      if (isTyping) return;
+      // Let form fields keep their native arrow-key behavior (typing,
+      // stepping a number input, changing a select). A checkbox or
+      // radio does nothing with arrow keys, so navigation still
+      // applies while one is focused: without this, the arrows went
+      // dead right after using the "Show all rows" toggle switch.
+      const target = e.target;
+      const tag = target.tagName;
+      const isFormField =
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        (tag === 'INPUT' && target.type !== 'checkbox' && target.type !== 'radio');
+      if (isFormField) return;
 
       const key = e.key.toLowerCase();
+      const mode = e.shiftKey ? 'cell' : 'row';
 
-      if (key === 'p') {
+      if (key === 'arrowleft') {
         e.preventDefault();
-        this.navigateToChange('prev');
-      } else if (key === 'n') {
+        this.navigateToChange('prev', mode);
+      } else if (key === 'arrowright') {
         e.preventDefault();
-        this.navigateToChange('next');
+        this.navigateToChange('next', mode);
       }
     };
 
@@ -1212,12 +1514,31 @@ class DiffViewer {
 
   /**
    * collectChangedCells()
-   * Collect all changed cells (modified/added/deleted) for navigation
-   * Stores references to DOM elements for highlighting
+   * Kept as a compatibility alias; collection now builds both the row
+   * list and the cell list in collectChanges()
    */
   collectChangedCells() {
+    this.collectChanges();
+  }
+
+  /**
+   * collectChanges()
+   * Collect changed rows and cells for navigation.
+   *
+   * Rules (decided 2026-12-12):
+   * - Arrow keys walk changed ROWS; Shift + arrows walk individual cells.
+   * - In a matched row, only cell-modified cells count. A cell that only
+   *   differs because its whole column was added/deleted does NOT make the
+   *   row a navigation stop (unless the row is otherwise changed).
+   * - In an added/deleted row, navigation lands on the first NON-BLANK
+   *   cell of the row, not the first cell.
+   */
+  collectChanges() {
     this.changedCells = [];
+    this.changedRows = [];
     this.currentChangeIndex = -1;
+    this.currentRowIndex = -1;
+    this.navMode = 'row';
 
     const table = document.querySelector('#unifiedTableContainer .diff-table');
     if (!table) {
@@ -1231,10 +1552,37 @@ class DiffViewer {
       return;
     }
 
-    const rows = tbody.querySelectorAll('tr');
-    rows.forEach((row, rowIndex) => {
-      const cells = row.querySelectorAll('td.cell-modified, td.cell-added, td.cell-deleted');
-      cells.forEach((cell) => {
+    tbody.querySelectorAll('tr').forEach((row) => {
+      const rowType =
+        row.dataset.rowType ||
+        (row.classList.contains('row-added')
+          ? 'added'
+          : row.classList.contains('row-deleted')
+            ? 'deleted'
+            : 'matched');
+
+      const cells = Array.from(
+        row.querySelectorAll('td.cell-modified, td.cell-added, td.cell-deleted')
+      );
+
+      // In a matched row, ignore cells whose only difference is an
+      // added/deleted column
+      const problemCells =
+        rowType === 'matched'
+          ? cells.filter((cell) => cell.classList.contains('cell-modified'))
+          : cells;
+
+      if (problemCells.length === 0) return;
+
+      // Landing cell: first non-blank problem cell for added/deleted rows,
+      // leftmost modified cell for matched rows
+      let firstCell = problemCells[0];
+      if (rowType === 'added' || rowType === 'deleted') {
+        firstCell = problemCells.find((cell) => !cell.querySelector('.empty-cell')) || problemCells[0];
+      }
+
+      this.changedRows.push({ row, cell: firstCell, cells: problemCells });
+      problemCells.forEach((cell) => {
         this.changedCells.push({ row, cell });
       });
     });
@@ -1243,18 +1591,46 @@ class DiffViewer {
   }
 
   /**
-   * navigateToChange(direction)
-   * Navigate to next or previous changed cell
+   * navigateToChange(direction, mode)
+   * Navigate to the next or previous changed row (default) or cell
+   * (Shift + arrows). The row and cell positions are kept in sync, so switching
+   * modes continues from the current row.
    *
    * @param {string} direction - 'next' or 'prev'
+   * @param {string} mode - 'row' (default) or 'cell'
    */
-  navigateToChange(direction) {
-    if (this.changedCells.length === 0) return;
+  navigateToChange(direction, mode = 'row') {
+    const list = mode === 'cell' ? this.changedCells : this.changedRows;
+    if (list.length === 0) return;
 
-    if (direction === 'next') {
-      this.currentChangeIndex = (this.currentChangeIndex + 1) % this.changedCells.length;
-    } else if (direction === 'prev') {
-      this.currentChangeIndex = (this.currentChangeIndex - 1 + this.changedCells.length) % this.changedCells.length;
+    this.navMode = mode;
+
+    if (mode === 'cell') {
+      if (direction === 'next') {
+        this.currentChangeIndex = (this.currentChangeIndex + 1) % list.length;
+      } else if (this.currentChangeIndex < 0) {
+        // From the no-selection state (-1), prev goes to the LAST
+        // change; the plain wrap formula would land one short
+        this.currentChangeIndex = list.length - 1;
+      } else {
+        this.currentChangeIndex = (this.currentChangeIndex - 1 + list.length) % list.length;
+      }
+
+      const rowIdx = this.changedRows.findIndex((r) => r.row === list[this.currentChangeIndex].row);
+      if (rowIdx >= 0) this.currentRowIndex = rowIdx;
+    } else {
+      if (direction === 'next') {
+        this.currentRowIndex = (this.currentRowIndex + 1) % list.length;
+      } else if (this.currentRowIndex < 0) {
+        // Same no-selection case as above
+        this.currentRowIndex = list.length - 1;
+      } else {
+        this.currentRowIndex = (this.currentRowIndex - 1 + list.length) % list.length;
+      }
+
+      const target = list[this.currentRowIndex];
+      const cellIdx = this.changedCells.findIndex((c) => c.row === target.row && c.cell === target.cell);
+      if (cellIdx >= 0) this.currentChangeIndex = cellIdx;
     }
 
     this.updateNavigationUI();
@@ -1262,13 +1638,20 @@ class DiffViewer {
   }
 
   /**
-   * scrollToChange()
-   * Scroll to currently selected changed cell and highlight it temporarily
+   * scrollToChange(cellOverride)
+   * Scroll to the currently selected change and highlight it temporarily.
+   * Pass a cell to highlight that exact cell (used by click navigation).
+   *
+   * @param {HTMLElement} [cellOverride] - Cell to highlight instead of the current target
    */
-  scrollToChange() {
-    if (this.currentChangeIndex < 0 || this.currentChangeIndex >= this.changedCells.length) return;
+  scrollToChange(cellOverride) {
+    const target =
+      this.navMode === 'cell'
+        ? this.changedCells[this.currentChangeIndex]
+        : this.changedRows[this.currentRowIndex];
 
-    const { cell } = this.changedCells[this.currentChangeIndex];
+    const cell = cellOverride || target?.cell;
+    if (!cell) return;
 
     // Remove previous highlights
     document.querySelectorAll('.cell-highlighted').forEach((c) => {
@@ -1289,7 +1672,8 @@ class DiffViewer {
 
   /**
    * updateNavigationUI()
-   * Update change counter display and button states
+   * Update change counter display and button states.
+   * The counter counts ROWS in row mode and CELLS in cell mode.
    */
   updateNavigationUI() {
     const counter = document.getElementById('changeCounter');
@@ -1298,14 +1682,20 @@ class DiffViewer {
 
     if (!counter) return;
 
-    const total = this.changedCells.length;
-    const current = this.currentChangeIndex >= 0 ? this.currentChangeIndex + 1 : 0;
+    const isCellMode = this.navMode === 'cell';
+    const total = isCellMode ? this.changedCells.length : this.changedRows.length;
+    const currentIdx = isCellMode ? this.currentChangeIndex : this.currentRowIndex;
+    const current = currentIdx >= 0 ? currentIdx + 1 : 0;
 
     counter.textContent = `${current} / ${total}`;
+    counter.title = isCellMode
+      ? 'Changed cells (Shift + Left / Right arrows)'
+      : 'Changed rows (Left / Right arrows, Shift for cells)';
 
     if (prevBtn && nextBtn) {
-      prevBtn.disabled = total === 0;
-      nextBtn.disabled = total === 0;
+      const anyChanges = this.changedRows.length > 0 || this.changedCells.length > 0;
+      prevBtn.disabled = !anyChanges;
+      nextBtn.disabled = !anyChanges;
     }
   }
 
@@ -1417,6 +1807,9 @@ class DiffViewer {
       return;
     }
 
+    // Remember this render so the "Show all rows" toggle can re-run it
+    this.lastRender = { mode: 'position', sheetDiff, headerRowA, headerRowB };
+
     container.innerHTML = '';
 
     const table = document.createElement('table');
@@ -1433,9 +1826,21 @@ class DiffViewer {
     wrapper.appendChild(table);
 
     container.appendChild(wrapper);
+    this.applyColumnWidths(table);
 
-    this.collectChangedCells();
+    if (tbody.children.length === 0) {
+      const msg = document.createElement('p');
+      msg.className = 'no-changes-message';
+      msg.textContent = this.showAllRows
+        ? 'No data rows to display.'
+        : 'No changed rows. Turn on "Show all rows" to see the full table.';
+      container.appendChild(msg);
+    }
+
+    this.syncShowAllToggle();
+    this.collectChanges();
     this.setupCellClickNavigation();
+    this.setupTooltipDelegation();
   }
 
   /**
@@ -1459,8 +1864,6 @@ class DiffViewer {
     const maxRows = Math.max(dataRowsA.length, dataRowsB.length);
 
     for (let i = 0; i < maxRows; i++) {
-      const tr = document.createElement('tr');
-
       const rowA = dataRowsA[i];
       const rowB = dataRowsB[i];
 
@@ -1472,12 +1875,31 @@ class DiffViewer {
 
       const rowChange = rowChanges.get(`position-${i}`);
 
+      // Compute cell values first (no DOM yet), so unchanged rows can be
+      // skipped cheaply when "Show all rows" is off
+      const cellVals = unifiedColumns.map((col) => {
+        const oldValue = col.oldCol && rowA ? (rowA[col.oldCol] ?? null) : null;
+        const newValue = col.newCol && rowB ? (rowB[col.newCol] ?? null) : null;
+        const cellKey = `${excelRowB}-${String(col.header || '').trim().toLowerCase()}`;
+        const cellDiff = cellChanges.get(cellKey);
+        return { col, oldValue, newValue, cellDiff };
+      });
+
+      const rowChanged =
+        !!rowChange ||
+        cellVals.some(({ oldValue, newValue }) => (oldValue ?? '') !== (newValue ?? ''));
+
+      if (!this.showAllRows && !rowChanged) continue;
+
+      const tr = document.createElement('tr');
+
       // Apply row-level styling
       if (rowChange?.type === 'added') {
         tr.className = 'row-added';
       } else if (rowChange?.type === 'deleted') {
         tr.className = 'row-deleted';
       }
+      tr.dataset.rowType = rowChange?.type || 'matched';
 
       // Old Index column
       const tdOldIdx = document.createElement('td');
@@ -1492,14 +1914,8 @@ class DiffViewer {
       tr.appendChild(tdNewIdx);
 
       // Render data cells
-      unifiedColumns.forEach((col) => {
+      cellVals.forEach(({ col, oldValue, newValue, cellDiff }) => {
         const td = document.createElement('td');
-
-        const oldValue = col.oldCol && rowA ? (rowA[col.oldCol] ?? null) : null;
-        const newValue = col.newCol && rowB ? (rowB[col.newCol] ?? null) : null;
-
-        const cellKey = `${excelRowB}-${col.header}`;
-        const cellDiff = cellChanges.get(cellKey);
 
         if (cellDiff) {
           // Cell value changed
@@ -1527,15 +1943,17 @@ class DiffViewer {
           td.className = 'cell-unchanged';
           td.innerHTML = this.formatValue(newValue || oldValue);
         }
-        // 🆕 Build tooltip data
-        const tooltipData = {
-          header: col.header,
-          oldCell: col.oldCol && rowExistsInA ? `${col.oldCol}${excelRowA}` : null,
-          newCell: col.newCol && rowExistsInB ? `${col.newCol}${excelRowB}` : null,
-        };
 
-        // 🆕 Attach tooltip on hover
-        this.attachCellTooltip(td, tooltipData);
+        // Blank columns render narrow (see styles.css)
+        if (col.header === '(Blank Column)') {
+          td.classList.add('blank-column-cell');
+        }
+
+        // Tooltip data lives in dataset attributes; a single delegated
+        // listener on the table reads them (no per-cell listeners).
+        td.dataset.header = col.header;
+        if (col.oldCol && rowExistsInA) td.dataset.oldCell = `${col.oldCol}${excelRowA}`;
+        if (col.newCol && rowExistsInB) td.dataset.newCell = `${col.newCol}${excelRowB}`;
 
         tr.appendChild(td);
       });
@@ -1547,175 +1965,105 @@ class DiffViewer {
   }
 
   /**
-   * attachCellTooltip(td, tooltipData)
-   * Attach hover/tap tooltip showing cell position info
-   * Desktop: Hover to show, auto-updates on mouse move
-   * Mobile: Tap to show, auto-closes on scroll
+   * setupTooltipDelegation()
+   * One set of delegated listeners on the table shows the cell tooltip.
+   *
+   * The old implementation attached three listeners (mouseenter,
+   * mousemove, mouseleave) to EVERY cell, and mousemove re-positioned the
+   * tooltip on every pixel of movement even though the tooltip is anchored
+   * above the cell and does not follow the cursor. That wasted work, plus
+   * creating and destroying a tooltip element per cell entry, is what made
+   * hovering lag, especially in Safari. Now the tooltip is positioned ONCE
+   * when the pointer enters a cell, and no mousemove handler exists.
+   */
+  setupTooltipDelegation() {
+    const table = document.querySelector('#unifiedTableContainer .diff-table');
+    if (!table) return;
+
+    table.addEventListener('mouseover', (e) => {
+      const td = e.target.closest('td');
+      if (!td || td === this.tooltipCell) return;
+      this.showCellTooltip(td);
+    });
+
+    table.addEventListener('mouseout', (e) => {
+      const td = e.target.closest('td');
+      if (!td) return;
+      // Still inside the same cell (moving between its child elements)
+      if (e.relatedTarget && td.contains(e.relatedTarget)) return;
+      this.hideCellTooltip();
+    });
+
+    // Touch devices: a tap also selects the cell for navigation, so show
+    // the tooltip for the tapped cell as well
+    table.addEventListener('click', (e) => {
+      if (!('ontouchstart' in window)) return;
+      const td = e.target.closest('td');
+      if (td) this.showCellTooltip(td);
+    });
+  }
+
+  /**
+   * showCellTooltip(td)
+   * Show the singleton tooltip above a cell, positioned once.
+   * Cell position info is read from the cell's dataset attributes and set
+   * as text content, never as HTML.
    *
    * @param {HTMLElement} td - Table cell element
-   * @param {Object} tooltipData - { header, oldCell, newCell }
    */
-  attachCellTooltip(td, tooltipData) {
-    let tooltip = null;
-    let isMobile = 'ontouchstart' in window;
-    let scrollListener = null;
-    let outsideClickHandler = null;
+  showCellTooltip(td) {
+    const header = td.dataset.header;
+    if (!header) return;
 
-    // Helper: Create tooltip
-    const createTooltip = () => {
-      if (tooltip) return; // Already exists
+    this.hideCellTooltip();
+    this.tooltipCell = td;
 
-      tooltip = document.createElement('div');
-      tooltip.className = 'cell-tooltip';
+    const tooltip = document.createElement('div');
+    tooltip.className = 'cell-tooltip';
 
-      // Build tooltip content
-      let content = `<div class="cell-tooltip-label">${tooltipData.header}</div>`;
+    const label = document.createElement('div');
+    label.className = 'cell-tooltip-label';
+    label.textContent = header;
+    tooltip.appendChild(label);
 
-      if (tooltipData.oldCell) {
-        content += `<div class="cell-tooltip-row"><span>Old:</span><span>${tooltipData.oldCell}</span></div>`;
-      }
-
-      if (tooltipData.newCell) {
-        content += `<div class="cell-tooltip-row"><span>New:</span><span>${tooltipData.newCell}</span></div>`;
-      }
-
-      tooltip.innerHTML = content;
-      document.body.appendChild(tooltip);
-
-      // Position tooltip
-      positionTooltip(td);
-
-      // Only attach scroll listener on mobile
-      if (isMobile) {
-        attachScrollListener();
-      }
+    const addRefRow = (name, value) => {
+      if (!value) return;
+      const row = document.createElement('div');
+      row.className = 'cell-tooltip-row';
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = name;
+      const valueSpan = document.createElement('span');
+      valueSpan.textContent = value;
+      row.appendChild(nameSpan);
+      row.appendChild(valueSpan);
+      tooltip.appendChild(row);
     };
 
-    // Helper: Position tooltip
-    const positionTooltip = (target) => {
-      if (!tooltip) return;
+    addRefRow('Old:', td.dataset.oldCell);
+    addRefRow('New:', td.dataset.newCell);
 
-      const rect = target.getBoundingClientRect();
-      const scrollY = window.scrollY || window.pageYOffset;
-      const scrollX = window.scrollX || window.pageXOffset;
+    document.body.appendChild(tooltip);
+    this.tooltipEl = tooltip;
 
-      // Position above cell (centered)
-      tooltip.style.position = 'absolute';
-      tooltip.style.left = `${rect.left + scrollX + rect.width / 2}px`;
-      tooltip.style.top = `${rect.top + scrollY - 10}px`;
-      tooltip.style.transform = 'translate(-50%, -100%)';
-    };
+    // Position once, above the cell (centered). The stylesheet's
+    // .cell-tooltip rule supplies position/transform; coordinates are in
+    // document space, so the tooltip stays with the cell when scrolling.
+    const rect = td.getBoundingClientRect();
+    tooltip.style.left = `${rect.left + window.scrollX + rect.width / 2}px`;
+    tooltip.style.top = `${rect.top + window.scrollY - 10}px`;
+    tooltip.style.transform = 'translate(-50%, -100%)';
+  }
 
-    // Helper: Remove tooltip
-    const removeTooltip = () => {
-      if (tooltip) {
-        tooltip.remove();
-        tooltip = null;
-      }
-
-      // Remove scroll listener
-      removeScrollListener();
-
-      // Remove outside click handler
-      removeOutsideClickHandler();
-    };
-
-    // Helper: Attach scroll listener (mobile only)
-    const attachScrollListener = () => {
-      if (scrollListener) return; // Already attached
-
-      scrollListener = () => {
-        removeTooltip();
-      };
-
-      // Listen to both scroll and touchmove
-      window.addEventListener('scroll', scrollListener, { passive: true });
-      document.addEventListener('touchmove', scrollListener, { passive: true });
-
-      // Also check table wrapper scroll
-      const tableWrapper = td.closest('.table-wrapper');
-      if (tableWrapper) {
-        tableWrapper.addEventListener('scroll', scrollListener, { passive: true });
-      }
-    };
-
-    // Helper: Remove scroll listener
-    const removeScrollListener = () => {
-      if (!scrollListener) return;
-
-      window.removeEventListener('scroll', scrollListener);
-      document.removeEventListener('touchmove', scrollListener);
-
-      const tableWrapper = td.closest('.table-wrapper');
-      if (tableWrapper) {
-        tableWrapper.removeEventListener('scroll', scrollListener);
-      }
-
-      scrollListener = null;
-    };
-
-    // Helper: Attach outside click handler (mobile only)
-    const attachOutsideClickHandler = () => {
-      if (outsideClickHandler) return; // Already attached
-
-      outsideClickHandler = (e) => {
-        // Check if click is outside both tooltip and cell
-        if (tooltip && !td.contains(e.target) && !tooltip.contains(e.target)) {
-          removeTooltip();
-        }
-      };
-
-      // Delay to avoid immediate trigger
-      setTimeout(() => {
-        document.addEventListener('click', outsideClickHandler, { capture: true });
-      }, 100);
-    };
-
-    // Helper: Remove outside click handler
-    const removeOutsideClickHandler = () => {
-      if (!outsideClickHandler) return;
-
-      document.removeEventListener('click', outsideClickHandler, { capture: true });
-      outsideClickHandler = null;
-    };
-
-    // ========================================
-    // Event Handlers
-    // ========================================
-
-    if (isMobile) {
-      // ========== MOBILE: Tap to toggle tooltip ==========
-      td.addEventListener('click', (e) => {
-        e.stopPropagation(); // Prevent event bubbling
-
-        if (tooltip) {
-          // Tooltip already visible: Hide it
-          removeTooltip();
-        } else {
-          // Remove any other visible tooltips first
-          document.querySelectorAll('.cell-tooltip').forEach((t) => t.remove());
-
-          // Show tooltip for this cell
-          createTooltip();
-
-          // Attach outside click handler
-          attachOutsideClickHandler();
-        }
-      });
-    } else {
-      // ========== DESKTOP: Hover to show tooltip ==========
-      td.addEventListener('mouseenter', () => {
-        createTooltip();
-      });
-
-      td.addEventListener('mousemove', () => {
-        positionTooltip(td);
-      });
-
-      td.addEventListener('mouseleave', () => {
-        removeTooltip();
-      });
+  /**
+   * hideCellTooltip()
+   * Remove the singleton tooltip, if shown
+   */
+  hideCellTooltip() {
+    if (this.tooltipEl) {
+      this.tooltipEl.remove();
+      this.tooltipEl = null;
     }
+    this.tooltipCell = null;
   }
 }
 

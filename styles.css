@@ -310,6 +310,26 @@ body {
   background: #fd7e14;
 }
 
+/* Blank columns (no header, no values in either file at that letter, or
+   an added/deleted blank column) render narrow: the letter row already
+   identifies the column, so it only needs a slim placeholder instead of
+   a full-width column */
+.diff-table th.blank-column,
+.diff-table td.blank-column-cell {
+  width: 58px;
+  min-width: 58px;
+  max-width: 58px;
+  padding-left: 4px;
+  padding-right: 4px;
+  overflow: hidden;
+}
+
+/* The "Blank" placeholder must stay on one line inside the narrow
+   blank columns */
+.diff-table td.blank-column-cell .empty-cell {
+  white-space: nowrap;
+}
+
 .diff-table td {
   vertical-align: top;
   border: 1px solid var(--border-light);
@@ -546,6 +566,68 @@ body {
   cursor: not-allowed;
 }
 
+.show-all-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-gray-600);
+  font-size: 0.9em;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Toggle switch for "Show all rows": the checkbox itself stays in the
+   DOM (the viewer reads .checked and listens for 'change'), it is just
+   visually replaced by a switch track + knob */
+.toggle-switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-switch {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--color-gray-300);
+  transition: background-color 0.15s ease;
+}
+
+.toggle-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.toggle-switch-input:checked + .toggle-switch {
+  background: var(--color-primary);
+}
+
+.toggle-switch-input:checked + .toggle-switch::after {
+  transform: translateX(16px);
+}
+
+.toggle-switch-input:focus-visible + .toggle-switch {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.no-changes-message {
+  padding: 24px;
+  color: var(--color-gray-600);
+  text-align: center;
+}
+
 .diff-controls {
   display: flex;
   /* position: sticky;
@@ -677,7 +759,13 @@ body {
   border-bottom: 1px solid var(--color-gray-200);
   padding: 10px;
   word-wrap: break-word;
-  max-width: 300px;
+  overflow-wrap: break-word;
+}
+
+/* Column widths are computed per render (fit content, max 400px) and
+   pinned through a colgroup: see applyColumnWidths in diffViewer.js */
+.diff-table.fixed-widths {
+  table-layout: fixed;
 }
 
 .unified-table td:last-child {
@@ -718,8 +806,10 @@ body {
 .diff-table td.cell-modified:hover,
 .diff-table td.cell-added:hover,
 .diff-table td.cell-deleted:hover {
+  /* No transform here: scaling a cell on hover forced a repaint of the
+     surrounding table on every hover, which lagged badly in Safari on
+     large sheets. Outline and shadow give the same emphasis for free. */
   position: relative;
-  transform: scale(1.02);
   z-index: 5;
   outline: 2px solid var(--color-primary-shadow);
   outline-offset: -2px;

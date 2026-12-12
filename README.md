@@ -2,9 +2,10 @@
 
 A web-based Excel file comparison tool that helps you identify differences between two Excel files quickly and easily. Runs completely in your browser with no server uploads required.
 
-![Excel Differ](https://img.shields.io/badge/version-2.2.1-blue.svg)
+![Excel Differ](https://img.shields.io/badge/version-2.3.0-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Static Badge](https://img.shields.io/badge/AI%20Assist-Claude%20Sonnet%204.5-orange)
+![Static Badge](https://img.shields.io/badge/AI%20Assist-Muse%20Wonder-orange)
 
 | Upload Interface | Sheet Selection | Unified Diff View |
 | :--------------: | :-------------: | :---------------: |
@@ -20,9 +21,11 @@ A web-based Excel file comparison tool that helps you identify differences betwe
 - **🔑 Key Column Selection** - Select which column to use for row matching
 - **🤖 Auto-Detect Common Columns** - Automatically finds matching columns between files
 - **🎯 Smart Column Matching** - Intelligently matches columns by header content, not position
+- **🧩 Merged Cell Support** - Merged ranges read the way Excel displays them: the value fills the whole range
+- **📐 Fitted Column Widths** - Columns fit their content (max 400px) and stretch evenly to fill the window
 - **📊 Cell-Level Diff** - Highlights individual cell changes with old → new value display
 - **🔄 Column Reordering Handling** - Correctly matches columns even when reordered
-- **🎯 Change Navigation** - Jump between changes with Previous/Next buttons or keyboard shortcuts (P/N)
+- **🎯 Change Navigation** - Jump between changes with Previous/Next buttons or the Left/Right arrow keys
 - **🖱️ Click-to-Navigate** - Click any changed cell to jump to that change
 - **📍 Visual Change Counter** - Track your position through changes (e.g., "5 / 23")
 - **💡 Visual Indicators** - Color-coded cells for easy identification of changes
@@ -33,7 +36,36 @@ A web-based Excel file comparison tool that helps you identify differences betwe
 
 [Live Demo](https://excel-differ.hackettlai.com)
 
-## What's New in Version 2.2.1 🎉
+## What's New in Version 2.3.0 🎉
+
+### Major Enhancements
+
+- **Merged Cell Support**: ⭐ NEW  
+  Merged ranges now read the way Excel displays them: a merged range's value fills the whole range, so merged headers, vertically merged item numbers and session blocks spanning rows all compare correctly. Previously every continuation cell of a merged range read as blank.
+
+- **Blank Column Detection**: ⭐ NEW  
+  A blank column inserted between data columns now appears in the diff as an added/deleted column, rendered narrow (the column letter identifies it). Only blank columns at the sheet edges are trimmed.
+
+- **Row-Based Change Navigation**:  
+  The Left/Right arrow keys (and Previous/Next buttons) now jump by changed row, and the counter counts rows. Hold Shift to jump cell by cell. Added/deleted rows land on their first non-empty cell.
+
+### Bug Fixes & Improvements
+
+- ✅ Fixed key column mapping when a blank or merged header sits before it (the selected column could silently map to its neighbour)
+- ✅ Fixed duplicate header names silently dropping a column from the comparison: repeats are now distinguished as "Name", "Name (2)", ...
+- ✅ Fixed deleted rows being anchored to the wrong position when rows were reordered
+- ✅ Fixed key column matching when the key column sits at different positions in the two files (e.g. Email Address in column G of one file and column H of the other)
+- ✅ Fixed arrow-key navigation ignoring key presses while the "Show all rows" toggle had keyboard focus
+- ✅ Fixed modified-cell highlighting being missed when a matched row moved position
+- ✅ Faster large-sheet rendering: changed rows only by default, with a "Show all rows" toggle switch
+- ✅ Smoother cell tooltips in Safari (positioned once per cell, no mouse tracking)
+- ✅ Column widths now fit each column's content (capped at 400px); when the table is narrower than the window, the leftover space is shared equally between the columns
+- ✅ Blank columns are slightly wider, so the "Blank" placeholder stays on one line
+- ✅ Fixed duplicate key values silently dropping rows: when the key column contains repeats, rows now pair up in order of appearance (1st with 1st, 2nd with 2nd, ...) and any extra occurrences are shown as added/deleted rows instead of vanishing
+- ✅ Fixed the first Left-arrow press skipping the last changed row: from no selection it now lands on the final change, matching how Right wraps to the first
+- ✅ Fixed column matching when a header changed only in letter case ("Email Address" vs "email address"): the column's cells are now compared and highlighted instead of being silently skipped
+
+## Version 2.2.1 🎉
 
 ### Major Enhancements
 
@@ -79,7 +111,7 @@ When rows have empty key column values, the tool now intelligently matches them 
 - `.xls` - Excel 97-2003 files
 - `.csv` - Comma-separated values files (UTF-8 encoding recommended) ⭐ NEW
 
-**File Size Limit:** 50MB per file
+**File Size:** No hard limit is enforced. Files are processed entirely in your browser, so the practical limit is browser memory; keep files under ~50MB as a guide
 
 **CSV File Notes:** ⭐ NEW
 - ✅ CSV files must be saved in UTF-8 encoding
@@ -162,7 +194,7 @@ That's it! No build process or dependencies to install.
 
 5. **Navigate Changes**
    - Click "Previous" or "Next" buttons to jump between changes
-   - Use keyboard shortcuts: `P` for previous, `N` for next
+   - Use keyboard shortcuts: `←` for previous changed row, `→` for next changed row (hold Shift to jump cell by cell)
    - Click directly on any changed cell to navigate to it
    - Track your position with the change counter (e.g., "5 / 23")
 
@@ -176,7 +208,7 @@ That's it! No build process or dependencies to install.
   - Deleted columns: `−D` (red background)
 - **Row 2**: Header content
   - Shows actual header text from Excel
-  - `(Blank Column)` for columns without headers
+  - Blank columns show an empty name cell and render narrow; the column letter in Row 1 identifies them
 
 #### Row Indices
 
@@ -239,8 +271,8 @@ excel-differ/
 2. **Deleted Rows:** Inserted before the next new row that corresponds to a later old row position
 
 **Algorithm:**
-- For matched/added rows: `sortKey = newIndex × 1000`
-- For deleted rows: `sortKey = (next new row's corresponding old position) × 1000 - 500`
+- Matched and added rows are ordered by their position in the new file
+- Each deleted row is placed immediately before the next surviving row that followed it in the old file (or after the last surviving row before it, if none follows)
 
 **Example:**
 ```
@@ -307,7 +339,8 @@ This prevents treating identical blank-ID rows as different.
 Uses a user-selected Key Column for matching:
 - **Select Key Column:** Choose any column that exists in both files
 - **Auto-Detection:** Tool finds common columns automatically
-- **Case-Insensitive:** "ID" matches "id"
+- **Case-Insensitive Column Names:** "Email" matches "email" when matching columns (key values themselves are matched exactly)
+- **Duplicate Keys:** If the key column contains repeats, occurrences pair up in order of appearance (1st with 1st, 2nd with 2nd, ...); extra occurrences show as added/deleted rows
 - **Blank Key Handling:** Uses position + content matching for blank keys
 
 **Example:**
@@ -348,10 +381,10 @@ Result:
 
 ### Change Navigation
 
-Quickly navigate through all cell-level changes:
+Quickly navigate through all changed rows (hold Shift to move cell by cell):
 
 - **Previous/Next Buttons** - Navigate sequentially through changes
-- **Keyboard Shortcuts** - Press `P` for previous, `N` for next
+- **Keyboard Shortcuts** - Press `←` / `→` for previous / next changed row, Shift + arrows for cells
   - Only active when not typing in input fields
   - Works globally across the page
 - **Click Navigation** - Click any changed cell to jump to that change
@@ -367,10 +400,10 @@ Quickly navigate through all cell-level changes:
 
 ### Performance Optimizations
 
-- Efficient diff algorithm with minimal memory footprint
-- Lazy DOM manipulation for large spreadsheets
-- Optimized scroll event handling
-- Smart cell collection for navigation
+- Only changed rows are rendered by default; a "Show all rows" toggle switch reveals the full table
+- Interleaved row sorting is computed in a single pass (positions precomputed once per row)
+- One delegated tooltip listener set for the whole table (no per-cell listeners, no mouse-move tracking)
+- Column widths are fitted to content once per render instead of reflowing during scroll
 
 ## How It Works 🔍
 
@@ -395,12 +428,14 @@ Excel Differ uses a multi-step pipeline to detect changes:
 
 ## Keyboard Shortcuts ⌨️
 
-| Key | Action          | Description                   |
-| --- | --------------- | ----------------------------- |
-| `P` | Previous Change | Jump to previous changed cell |
-| `N` | Next Change     | Jump to next changed cell     |
+| Key         | Action          | Description                    |
+| ----------- | --------------- | ------------------------------ |
+| `←`         | Previous Change | Jump to previous changed row   |
+| `→`         | Next Change     | Jump to next changed row       |
+| `Shift + ←` | Previous Cell   | Jump to previous changed cell  |
+| `Shift + →` | Next Cell       | Jump to next changed cell      |
 
-_Note: Shortcuts are disabled when typing in input/textarea/select elements_
+_Note: Shortcuts stay active when buttons or the "Show all rows" toggle have focus; they are disabled while typing in text fields, number inputs and dropdowns_
 
 ## Limitations ⚠️
 
@@ -411,6 +446,7 @@ _Note: Shortcuts are disabled when typing in input/textarea/select elements_
 **Requirements:**
 - Must select a Key Column that exists in both files
 - Key Column should contain stable, unique identifiers
+- If the Key Column contains duplicate values, occurrences are paired in order of appearance (1st with 1st, 2nd with 2nd); extra occurrences appear as added/deleted rows. A unique key is still recommended
 - No common columns = Cannot compare rows
 
 **Impact:**
@@ -439,8 +475,8 @@ File B (ID changed):
 
 ---
 
-### File Size Limit
-**Issue:** Maximum 50MB per file
+### File Size
+**Issue:** No size limit is enforced, but very large files can exhaust browser memory or become slow
 
 **Reason:** Browser memory limitations
 
@@ -455,7 +491,7 @@ File B (ID changed):
 - ❌ Cell formatting (colors, fonts, borders)
 - ❌ Formulas (only computed values)
 - ❌ Charts and images
-- ❌ Merged cell information
+- ❌ Merged cell structure (a merged range's value is read across the whole range and compared; the merge layout itself is not compared)
 - ❌ Data validation rules
 - ❌ Conditional formatting rules
 
@@ -484,7 +520,7 @@ File B (ID changed):
 
 **Files won't upload**
 
-- Check file size (must be under 50MB)
+- Very large files can exceed browser memory; try splitting the file into smaller parts
 - Ensure file format is .xlsx or .xls
 - Try re-saving the file in Excel
 
@@ -496,8 +532,8 @@ File B (ID changed):
 
 **Changes not detected**
 
-- Ensure both files have matching sheet names
-- Check that column headers match exactly
+- Make sure you selected the sheets you want to compare in each file (sheet names do not need to match)
+- Check that column headers match (letter case may differ)
 - Verify data types are consistent
 
 **Navigation buttons disabled**

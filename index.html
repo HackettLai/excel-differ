@@ -29,7 +29,7 @@
     <meta http-equiv="CACHE-CONTROL" content="NO-CACHE" />
 
     <title>Excel Differ - Local Excel Comparison Tool</title>
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=230" />
 
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   </head>
@@ -136,11 +136,18 @@
             <div class="legend-item"><span class="legend-color modified"></span> Modified</div>
             <div class="legend-item"><span class="legend-color unchanged"></span> Unchanged</div>
           </div>
+          <!-- Show All Rows Toggle (default off: changed rows only) -->
+          <label class="show-all-toggle">
+            <input type="checkbox" id="showAllRowsToggle" class="toggle-switch-input" />
+            <span class="toggle-switch" aria-hidden="true"></span>
+            Show all rows
+          </label>
+
           <!-- Change Navigation -->
           <div id="changeNavigation" class="change-navigation">
-            <button id="prevChangeBtn" class="nav-btn">← (P)revious</button>
-            <span id="changeCounter" class="change-counter">0 / 0</span>
-            <button id="nextChangeBtn" class="nav-btn">(N)ext →</button>
+            <button id="prevChangeBtn" class="nav-btn" title="Previous changed row (Left arrow). Shift+Left: previous changed cell">← Previous</button>
+            <span id="changeCounter" class="change-counter" title="Changed rows (Left / Right arrows, Shift for cells)">0 / 0</span>
+            <button id="nextChangeBtn" class="nav-btn" title="Next changed row (Right arrow). Shift+Right: next changed cell">Next →</button>
           </div>
         </div>
 
@@ -157,10 +164,10 @@
 
     <!-- Footer -->
     <footer>
-      <p>Built Version 2.2.1 <a href="https://tool.hackettlai.com">Hackett.Lai</a> @ <span id="thisYear"></span> <a href="https://github.com/HackettLai/excel-differ">View it on github</a></p>
+      <p>Built Version 2.3.0 <a href="https://tool.hackettlai.com">Hackett.Lai</a> @ <span id="thisYear"></span> <a href="https://github.com/HackettLai/excel-differ">View it on github</a></p>
     </footer>
 
     <!-- JavaScript Modules -->
-    <script type="module" src="js/main.js"></script>
+    <script type="module" src="js/main.js?v=230"></script>
   </body>
 </html>

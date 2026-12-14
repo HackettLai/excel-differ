@@ -2,7 +2,7 @@
 
 A web-based Excel file comparison tool that helps you identify differences between two Excel files quickly and easily. Runs completely in your browser with no server uploads required.
 
-![Excel Differ](https://img.shields.io/badge/version-2.3.0-blue.svg)
+![Excel Differ](https://img.shields.io/badge/version-2.3.1-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Static Badge](https://img.shields.io/badge/AI%20Assist-Claude%20Sonnet%204.5-orange)
 ![Static Badge](https://img.shields.io/badge/AI%20Assist-Muse%20Wonder-orange)
@@ -35,6 +35,20 @@ A web-based Excel file comparison tool that helps you identify differences betwe
 ## Demo 🎬
 
 [Live Demo](https://excel-differ.hackettlai.com)
+
+## What's New in Version 2.3.1 🎉
+
+### Major Enhancements
+
+- **One-Sided Sheet View**: ⭐ NEW  
+  A sheet that exists in only one of the two files is now badged "(only in File A)" / "(only in File B)" in the sheet dropdown. Selecting it shows the sheet on its own, with every row marked as deleted (File A only) or added (File B only) and a banner explaining the view, instead of silently pairing it with an unrelated sheet from the other file.
+
+### Bug Fixes & Improvements
+
+- ✅ Fixed the "Show all rows" filter marking every row as changed when a whole column was added or deleted: a matched row now counts as changed only when a cell in a column present in both files changed (the added/deleted column is still marked in the header)
+- ✅ Fixed column widths staying at their old size when the browser window was resized: the leftover-space distribution now re-runs on resize
+- ✅ Fixed added/deleted rows occasionally borrowing another row's modified-cell highlight when their row numbers coincided
+- ✅ Comparing two different sheet names (both present in both files) now shows a warning banner above the table, so the pairing is never mistaken for a same-sheet comparison
 
 ## What's New in Version 2.3.0 🎉
 

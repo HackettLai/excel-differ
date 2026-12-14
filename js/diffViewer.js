@@ -10,7 +10,7 @@
  * - Implement interleaved sorting: deleted rows inserted before next new row position
  */
 
-import DiffEngine from './diffEngine.js?v=230';
+import DiffEngine from './diffEngine.js?v=231';
 
 /**
  * DiffViewer Class
@@ -31,6 +31,9 @@ class DiffViewer {
     this.lastRender = null; // Last render request, so the show-all toggle can re-render
     this.tooltipEl = null; // Singleton tooltip element (delegated, positioned once per cell)
     this.tooltipCell = null; // Cell the tooltip is currently shown for
+    this._columnWidthState = null; // Last measured column widths, so a browser resize can re-run the distribution step
+    this._resizeTimer = null; // Debounce timer for the resize handler
+    this.setupResizeHandler();
   }
 
   /**
@@ -448,20 +451,25 @@ class DiffViewer {
     sheetSelectA.innerHTML = '';
     sheetSelectB.innerHTML = '';
 
+    // A sheet that exists in only one file gets a badge in its dropdown:
+    // it cannot be compared, and selecting it shows the sheet on its own
+    // with every row marked added/deleted (see renderSingleSheet).
     if (this.dataA && this.dataA.sheetNames) {
+      const namesB = this.dataB?.sheetNames || [];
       this.dataA.sheetNames.forEach((sheetName) => {
         const option = document.createElement('option');
         option.value = sheetName;
-        option.textContent = sheetName;
+        option.textContent = namesB.includes(sheetName) ? sheetName : `${sheetName} (only in File A)`;
         sheetSelectA.appendChild(option);
       });
     }
 
     if (this.dataB && this.dataB.sheetNames) {
+      const namesA = this.dataA?.sheetNames || [];
       this.dataB.sheetNames.forEach((sheetName) => {
         const option = document.createElement('option');
         option.value = sheetName;
-        option.textContent = sheetName;
+        option.textContent = namesA.includes(sheetName) ? sheetName : `${sheetName} (only in File B)`;
         sheetSelectB.appendChild(option);
       });
     }
@@ -496,6 +504,29 @@ class DiffViewer {
       return;
     }
 
+    // A sheet that exists in only one file cannot be compared with
+    // anything: show it on its own, every row marked added (only in
+    // File B) or deleted (only in File A), instead of silently pairing
+    // it with an unrelated sheet from the other file. No key column is
+    // needed for this view, so it runs before the key check below.
+    const namesA = this.dataA?.sheetNames || [];
+    const namesB = this.dataB?.sheetNames || [];
+    const onlyInB = selectedSheetA !== selectedSheetB && !namesA.includes(selectedSheetB);
+    const onlyInA = selectedSheetA !== selectedSheetB && !namesB.includes(selectedSheetA);
+
+    if (onlyInB || onlyInA) {
+      this.renderSingleSheet(selectedSheetA, selectedSheetB, selectedHeaderA, selectedHeaderB, onlyInB ? 'B' : 'A');
+      return;
+    }
+
+    // Both sheets exist in both files but under different names: the
+    // comparison runs, with a warning banner so the pairing is never
+    // mistaken for a same-sheet comparison.
+    const mismatchNotice =
+      selectedSheetA !== selectedSheetB
+        ? `You are comparing two different sheets: "${selectedSheetA}" (File A) and "${selectedSheetB}" (File B). To compare a sheet with itself, pick the same name on both sides.`
+        : null;
+
     if (!selectedKeyColumn) {
       console.error('⚠️ Please select a Key Column or "Use Row Position"');
       return;
@@ -516,7 +547,7 @@ class DiffViewer {
     if (selectedKeyColumn === '__ROW_POSITION__') {
       // Position-based matching
       console.log('🔢 Using row position matching');
-      this.compareByRowPosition(sheetA, sheetB, selectedHeaderA, selectedHeaderB);
+      this.compareByRowPosition(sheetA, sheetB, selectedHeaderA, selectedHeaderB, mismatchNotice);
     } else {
       // Key-based matching. The dropdown value is "colA|colB": the key
       // column is matched by name and can sit at a different letter in
@@ -531,8 +562,70 @@ class DiffViewer {
       singleSheetDiff.sheetName = `${selectedSheetA} vs ${selectedSheetB}`;
       singleSheetDiff.headerRowA = selectedHeaderA;
       singleSheetDiff.headerRowB = selectedHeaderB;
+      singleSheetDiff.notice = mismatchNotice;
 
       this.renderUnifiedTable(singleSheetDiff, keyColumns);
+    }
+  }
+
+  /**
+   * renderSingleSheet(selectedSheetA, selectedSheetB, headerRowA, headerRowB, side)
+   * Render a sheet that exists in only one of the two files. There is
+   * nothing to compare it with, so the sheet is shown on its own through
+   * the normal unified table: the missing side is an empty data set,
+   * which makes every column and every row come out as added (side 'B',
+   * sheet only in File B) or deleted (side 'A', sheet only in File A).
+   * A banner above the table states plainly what is being shown.
+   *
+   * @param {string} selectedSheetA - Selected sheet name in File A
+   * @param {string} selectedSheetB - Selected sheet name in File B
+   * @param {number} headerRowA - Header row number for File A
+   * @param {number} headerRowB - Header row number for File B
+   * @param {string} side - 'B' when the sheet exists only in File B, 'A' when only in File A
+   */
+  renderSingleSheet(selectedSheetA, selectedSheetB, headerRowA, headerRowB, side) {
+    if (side === 'B') {
+      let sheetB = this.dataB.sheets[selectedSheetB]?.data || [];
+      sheetB = this.adjustDataForHeaderRow(sheetB, headerRowB);
+
+      if (sheetB.length === 0) {
+        console.error('⚠️ Selected sheet is empty');
+        return;
+      }
+
+      const singleSheetDiff = {
+        oldData: [],
+        newData: sheetB,
+        differences: [],
+        rowChanges: [],
+        headerRowA: 1,
+        headerRowB: headerRowB,
+        sheetName: selectedSheetB,
+        notice: `Sheet "${selectedSheetB}" exists only in File B (new sheet). Every row is shown as added; File A has no sheet to compare it with.`,
+      };
+
+      this.renderUnifiedTable(singleSheetDiff, 'A');
+    } else {
+      let sheetA = this.dataA.sheets[selectedSheetA]?.data || [];
+      sheetA = this.adjustDataForHeaderRow(sheetA, headerRowA);
+
+      if (sheetA.length === 0) {
+        console.error('⚠️ Selected sheet is empty');
+        return;
+      }
+
+      const singleSheetDiff = {
+        oldData: sheetA,
+        newData: [],
+        differences: [],
+        rowChanges: [],
+        headerRowA: headerRowA,
+        headerRowB: 1,
+        sheetName: selectedSheetA,
+        notice: `Sheet "${selectedSheetA}" exists only in File A (removed in File B). Every row is shown as deleted; File B has no sheet to compare it with.`,
+      };
+
+      this.renderUnifiedTable(singleSheetDiff, 'A');
     }
   }
 
@@ -588,6 +681,13 @@ class DiffViewer {
     this.lastRender = { mode: 'key', sheetDiff, keyColumn };
 
     container.innerHTML = '';
+
+    if (sheetDiff.notice) {
+      const notice = document.createElement('div');
+      notice.className = 'sheet-notice';
+      notice.textContent = sheetDiff.notice;
+      container.appendChild(notice);
+    }
 
     const table = document.createElement('table');
     table.className = 'unified-table diff-table';
@@ -973,13 +1073,38 @@ class DiffViewer {
       }
     }
 
-    let total = widths.reduce((sum, w) => sum + w, 0);
     const container = document.getElementById('unifiedTableContainer');
     const available = container ? container.clientWidth - 2 : 0; // wrapper borders
+
+    // Remember the measured (pre-distribution) widths: on a browser
+    // resize only the distribution step below needs to run again, the
+    // content measurements do not depend on the viewport.
+    this._columnWidthState = {
+      table,
+      baseWidths: [...widths],
+      fixed: [...fixed],
+      available,
+    };
+
+    const { widths: finalWidths, total } = this.distributeWidths(widths, fixed, available);
+    this.setTableWidths(table, finalWidths, total);
+  }
+
+  /**
+   * distributeWidths(baseWidths, fixedFlags, available)
+   * Share any leftover container space equally between the flexible
+   * (non-index, non-blank) columns so the table fills the available
+   * width. Returns the final widths and their total; when the fitted
+   * table is already wider than the container it is returned as-is
+   * and the table scrolls.
+   */
+  distributeWidths(baseWidths, fixedFlags, available) {
+    const widths = [...baseWidths];
+    let total = widths.reduce((sum, w) => sum + w, 0);
     if (available > total) {
       const flexCols = [];
-      for (let c = 2; c < colCount; c++) {
-        if (!fixed[c]) flexCols.push(c);
+      for (let c = 0; c < widths.length; c++) {
+        if (!fixedFlags[c]) flexCols.push(c);
       }
       if (flexCols.length > 0) {
         const extra = (available - total) / flexCols.length;
@@ -989,6 +1114,17 @@ class DiffViewer {
         total = available;
       }
     }
+    return { widths, total };
+  }
+
+  /**
+   * setTableWidths(table, widths, total)
+   * Pin widths on the table with a colgroup + table-layout: fixed.
+   * Any colgroup from a previous call is replaced, never stacked.
+   */
+  setTableWidths(table, widths, total) {
+    const existing = table.querySelector ? table.querySelector('colgroup') : null;
+    if (existing) existing.remove();
 
     const colgroup = document.createElement('colgroup');
     widths.forEach((w) => {
@@ -999,6 +1135,47 @@ class DiffViewer {
     table.insertBefore(colgroup, table.firstChild);
     table.classList.add('fixed-widths');
     table.style.width = `${Math.round(total)}px`;
+  }
+
+  /**
+   * reapplyColumnWidths()
+   * Re-run only the distribution step for the currently rendered table
+   * after the browser window changed size, using the widths measured
+   * at render time. No-op when nothing is rendered or the container
+   * width has not actually changed.
+   */
+  reapplyColumnWidths() {
+    const state = this._columnWidthState;
+    if (!state || !state.table) return;
+    // The stored table may have been replaced by a re-render (which
+    // stores fresh state) or removed; only touch a table still shown.
+    if (typeof document !== 'undefined' && document.contains && !document.contains(state.table)) return;
+
+    const container = document.getElementById('unifiedTableContainer');
+    if (!container) return;
+    const available = container.clientWidth - 2; // wrapper borders
+    if (available === state.available) return;
+    state.available = available;
+
+    const { widths, total } = this.distributeWidths(state.baseWidths, state.fixed, available);
+    this.setTableWidths(state.table, widths, total);
+  }
+
+  /**
+   * setupResizeHandler()
+   * Column widths used to be computed once at render time, so resizing
+   * the browser left the table at its old width (blank space when the
+   * window grew, needless scrolling when it shrank). Listen for resize
+   * (debounced) and re-run the distribution step. Bound once.
+   */
+  setupResizeHandler() {
+    if (this._resizeHandlerBound) return;
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    this._resizeHandlerBound = true;
+    window.addEventListener('resize', () => {
+      if (this._resizeTimer) clearTimeout(this._resizeTimer);
+      this._resizeTimer = setTimeout(() => this.reapplyColumnWidths(), 150);
+    });
   }
 
   /**
@@ -1040,13 +1217,29 @@ class DiffViewer {
         const oldValue = col.oldCol ? rowInfo.oldRow?.[col.oldCol] ?? null : null;
         const newValue = col.newCol ? rowInfo.newRow?.[col.newCol] ?? null : null;
         const cellKey = `${rowInfo.oldIndex ?? rowInfo.newIndex}-${String(col.header || '').trim().toLowerCase()}`;
-        const cellDiff = cellChanges.get(cellKey);
+        // Cell-change records are keyed by the OLD row number and only
+        // exist for matched rows. Looking one up for an added/deleted row
+        // (which falls back to its new index) can hit a DIFFERENT row's
+        // record when the numbers coincide, and the row would then render
+        // that other row's modified highlight. Added/deleted rows never
+        // take a cellDiff: their whole row is already the change.
+        const cellDiff = rowType === 'matched' ? cellChanges.get(cellKey) : undefined;
         return { col, oldValue, newValue, cellDiff };
       });
 
+      // A matched row counts as changed only when a cell in a column
+      // present in BOTH files changed. A cell that differs only because
+      // its whole column was added/deleted is a sheet-level change (the
+      // header already shows it), not a change to this row: counting it
+      // would mark every row changed whenever a column is added or
+      // deleted, and the "Show all rows" toggle would stop filtering
+      // anything. This is the same rule navigation already uses.
       const rowChanged =
         rowType !== 'matched' ||
-        cellVals.some(({ oldValue, newValue }) => (oldValue ?? '') !== (newValue ?? ''));
+        cellVals.some(
+          ({ col, oldValue, newValue }) =>
+            col.type === 'normal' && (oldValue ?? '') !== (newValue ?? '')
+        );
 
       if (!this.showAllRows && !rowChanged) return;
 
@@ -1709,7 +1902,7 @@ class DiffViewer {
    * @param {number} headerRowA - Header row number for sheet A
    * @param {number} headerRowB - Header row number for sheet B
    */
-  compareByRowPosition(sheetA, sheetB, headerRowA, headerRowB) {
+  compareByRowPosition(sheetA, sheetB, headerRowA, headerRowB, notice = null) {
     console.log('🔢 Comparing by row position...');
 
     const unifiedColumns = this.getUnifiedColumns({
@@ -1786,6 +1979,7 @@ class DiffViewer {
       newData: sheetB,
       headerRowA: headerRowA,
       headerRowB: headerRowB,
+      notice: notice,
     };
 
     this.renderUnifiedTableByPosition(singleSheetDiff, headerRowA, headerRowB);
@@ -1811,6 +2005,13 @@ class DiffViewer {
     this.lastRender = { mode: 'position', sheetDiff, headerRowA, headerRowB };
 
     container.innerHTML = '';
+
+    if (sheetDiff.notice) {
+      const notice = document.createElement('div');
+      notice.className = 'sheet-notice';
+      notice.textContent = sheetDiff.notice;
+      container.appendChild(notice);
+    }
 
     const table = document.createElement('table');
     table.className = 'unified-table diff-table';
@@ -1881,13 +2082,20 @@ class DiffViewer {
         const oldValue = col.oldCol && rowA ? (rowA[col.oldCol] ?? null) : null;
         const newValue = col.newCol && rowB ? (rowB[col.newCol] ?? null) : null;
         const cellKey = `${excelRowB}-${String(col.header || '').trim().toLowerCase()}`;
-        const cellDiff = cellChanges.get(cellKey);
+        // Same guard as key mode: added/deleted rows take no cellDiff,
+        // so a record belonging to another row can never leak in.
+        const cellDiff = rowChange ? undefined : cellChanges.get(cellKey);
         return { col, oldValue, newValue, cellDiff };
       });
 
+      // Same rule as key mode: a pure added/deleted-column difference
+      // does not make a matched row "changed" for the Show-all filter.
       const rowChanged =
         !!rowChange ||
-        cellVals.some(({ oldValue, newValue }) => (oldValue ?? '') !== (newValue ?? ''));
+        cellVals.some(
+          ({ col, oldValue, newValue }) =>
+            col.type === 'normal' && (oldValue ?? '') !== (newValue ?? '')
+        );
 
       if (!this.showAllRows && !rowChanged) continue;
 

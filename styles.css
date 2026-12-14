@@ -628,6 +628,17 @@ body {
   text-align: center;
 }
 
+.sheet-notice {
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--color-warning-light);
+  border: 1px solid var(--color-warning);
+  border-radius: 6px;
+  color: var(--color-gray-800);
+  font-size: 0.9em;
+  text-align: left;
+}
+
 .diff-controls {
   display: flex;
   /* position: sticky;

@@ -1303,7 +1303,7 @@ Result: NOT matched ❌
 
 ## Conclusion
 
-Excel Differ v2.3.0 provides a robust, header-based comparison system with the following key features:
+Excel Differ v2.3.1 provides a robust, header-based comparison system with the following key features:
 
 ✅ **Flexible Header Row Selection** - Users choose where headers are located  
 ✅ **Position-Based Comparison Mode** - NEW in v2.2.0: Match rows by position when key column unavailable  
@@ -1314,7 +1314,8 @@ Excel Differ v2.3.0 provides a robust, header-based comparison system with the f
 ✅ **Unified Diff View** - All changes in one table with old/new indices  
 ✅ **CSV Support with Encoding Detection** - NEW in v2.2.0: UTF-8 decoding with one-time session warning (re-save GBK/Big5 files as UTF-8)  
 ✅ **Merged Cell Support** - NEW in v2.3.0: Merged ranges read the way Excel displays them  
-✅ **Duplicate Key Pairing** - NEW in v2.3.0: Repeated key values pair up in order of appearance; no row is silently dropped
+✅ **Duplicate Key Pairing** - NEW in v2.3.0: Repeated key values pair up in order of appearance; no row is silently dropped  
+✅ **One-Sided Sheet View** - NEW in v2.3.1: A sheet present in only one file is badged in the sheet dropdown and shown on its own (all rows added/deleted, with an explanatory banner) instead of being paired with an unrelated sheet; pairing two different sheet names shows a warning banner
 
 **Best Practices:**
 1. Ensure Key Column contains stable, unique identifiers (or use Position mode for simple lists)
@@ -1328,6 +1329,6 @@ For more information, see [README.md](README.md).
 
 ---
 
-**Version:** 2.3.0  
+**Version:** 2.3.1  
 **Last Updated:** December 2026  
 **Author:** Hackett.Lai

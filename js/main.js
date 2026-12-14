@@ -2,11 +2,11 @@
 // Entry point of the Excel Differ application
 // Orchestrates all modules and manages the overall application flow
 
-import FileHandler from './fileHandler.js?v=230';
-import ExcelParser from './excelParser.js?v=230';
-import DiffEngine from './diffEngine.js?v=230';
-import DiffViewer from './diffViewer.js?v=230';
-import Copyright from './copyright.js?v=230';
+import FileHandler from './fileHandler.js?v=231';
+import ExcelParser from './excelParser.js?v=231';
+import DiffEngine from './diffEngine.js?v=231';
+import DiffViewer from './diffViewer.js?v=231';
+import Copyright from './copyright.js?v=231';
 
 /**
  * ExcelDiffer Class

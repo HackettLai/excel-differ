@@ -491,6 +491,22 @@ body {
   font-size: 14px;
 }
 
+.file-name-label {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--color-gray-500, #6b7280);
+  font-weight: 400;
+  font-size: 0.8em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-name-label:empty {
+  display: none;
+}
+
 .compare-btn {
   transition: all var(--transition-base);
   cursor: pointer;

@@ -60,9 +60,16 @@ class FileHandler {
         this.fileInputA.click();
       });
 
+      // Stop the input's own click bubbling to the upload box, whose
+      // handler would otherwise call input.click() a second time
+      this.fileInputA.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
       // Handle file selection from file input
       this.fileInputA.addEventListener('change', (e) => {
         const file = e.target.files[0];
+        e.target.value = ''; // Allow the same file to be selected again later
         if (file) {
           this.handleFileSelect(file, 'A');
         }
@@ -79,9 +86,16 @@ class FileHandler {
         this.fileInputB.click();
       });
 
+      // Stop the input's own click bubbling to the upload box, whose
+      // handler would otherwise call input.click() a second time
+      this.fileInputB.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
       // Handle file selection from file input
       this.fileInputB.addEventListener('change', (e) => {
         const file = e.target.files[0];
+        e.target.value = ''; // Allow the same file to be selected again later
         if (file) {
           this.handleFileSelect(file, 'B');
         }
@@ -174,21 +188,12 @@ class FileHandler {
       return;
     }
 
-    // Show CSV encoding notice once per session
+    // CSV files should be saved in UTF-8 encoding (see README).
+    // This used to show a blocking confirm() encoding notice here, but
+    // that dialog could dismiss itself before the user could act on it,
+    // silently swallowing the selection so the file never loaded.
     if (file.name.toLowerCase().endsWith('.csv')) {
-      // Check if user has already been warned in this session
-      const hasSeenCSVWarning = sessionStorage.getItem('csvEncodingWarningShown');
-
-      if (!hasSeenCSVWarning) {
-        const confirmMsg = '⚠️ CSV File Encoding Notice\n\n' + 'CSV files must be saved in UTF-8 encoding.\n\n' + 'If you see garbled Chinese characters (e.g., â°è»æ‰«), please:\n' + '1️⃣ Open CSV in Excel or Notepad++\n' + '2️⃣ Click "Save As" → Select "UTF-8" encoding\n' + '3️⃣ Re-upload the file\n\n' + 'Continue with current file?\n\n' + '(This message will only show once per session)';
-
-        if (!confirm(confirmMsg)) {
-          return;
-        }
-
-        // Mark warning as shown for this session
-        sessionStorage.setItem('csvEncodingWarningShown', 'true');
-      }
+      console.log('📄 CSV file selected:', file.name, '(UTF-8 encoding expected)');
     }
 
     // Store file in appropriate slot

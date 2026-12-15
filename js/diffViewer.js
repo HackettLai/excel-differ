@@ -10,7 +10,7 @@
  * - Implement interleaved sorting: deleted rows inserted before next new row position
  */
 
-import DiffEngine from './diffEngine.js?v=231';
+import DiffEngine from './diffEngine.js?v=232';
 
 /**
  * DiffViewer Class

@@ -2,11 +2,11 @@
 // Entry point of the Excel Differ application
 // Orchestrates all modules and manages the overall application flow
 
-import FileHandler from './fileHandler.js?v=231';
-import ExcelParser from './excelParser.js?v=231';
-import DiffEngine from './diffEngine.js?v=231';
-import DiffViewer from './diffViewer.js?v=231';
-import Copyright from './copyright.js?v=231';
+import FileHandler from './fileHandler.js?v=232';
+import ExcelParser from './excelParser.js?v=232';
+import DiffEngine from './diffEngine.js?v=232';
+import DiffViewer from './diffViewer.js?v=232';
+import Copyright from './copyright.js?v=232';
 
 /**
  * ExcelDiffer Class
@@ -216,6 +216,18 @@ class ExcelDiffer {
     this.dataB = null;
     this.diffResults = null;
 
+    // Clear the file name labels in the diff view
+    const fileNameA = document.getElementById('fileNameDiffA');
+    if (fileNameA) {
+      fileNameA.textContent = '';
+      fileNameA.title = '';
+    }
+    const fileNameB = document.getElementById('fileNameDiffB');
+    if (fileNameB) {
+      fileNameB.textContent = '';
+      fileNameB.title = '';
+    }
+
     // Reset DiffViewer state by clearing all stored data and rendered UI
     if (this.diffViewer) {
       this.diffViewer.dataA = null;
@@ -308,6 +320,19 @@ class ExcelDiffer {
   showDiffSection() {
     const diffSection = document.getElementById('diffSection');
     if (diffSection) diffSection.style.display = 'flex';
+
+    // Show the source file names under the File A / File B selectors,
+    // so the comparison direction (A vs B) is always visible
+    const fileNameA = document.getElementById('fileNameDiffA');
+    if (fileNameA) {
+      fileNameA.textContent = this.fileA ? this.fileA.name : '';
+      fileNameA.title = this.fileA ? this.fileA.name : '';
+    }
+    const fileNameB = document.getElementById('fileNameDiffB');
+    if (fileNameB) {
+      fileNameB.textContent = this.fileB ? this.fileB.name : '';
+      fileNameB.title = this.fileB ? this.fileB.name : '';
+    }
   }
 }
 

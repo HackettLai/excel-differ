@@ -2,7 +2,7 @@
 
 A web-based Excel file comparison tool that helps you identify differences between two Excel files quickly and easily. Runs completely in your browser with no server uploads required.
 
-![Excel Differ](https://img.shields.io/badge/version-2.3.1-blue.svg)
+![Excel Differ](https://img.shields.io/badge/version-2.3.2-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Static Badge](https://img.shields.io/badge/AI%20Assist-Claude%20Sonnet%204.5-orange)
 ![Static Badge](https://img.shields.io/badge/AI%20Assist-Muse%20Wonder-orange)
@@ -35,6 +35,19 @@ A web-based Excel file comparison tool that helps you identify differences betwe
 ## Demo 🎬
 
 [Live Demo](https://excel-differ.hackettlai.com)
+
+## What's New in Version 2.3.2 🎉
+
+### Major Enhancements
+
+- **Source File Names in the Comparison View**: ⭐ NEW  
+  The Sheet Comparison view now shows the actual file name under each "📁 File A:" / "📁 File B:" label (long names are truncated with an ellipsis and shown in full on hover), so the comparison direction stays visible after leaving the upload screen and the two files cannot be mixed up.
+
+### Bug Fixes & Improvements
+
+- ✅ Fixed CSV files silently failing to load: selecting a CSV first showed a blocking encoding-notice dialog, and if that dialog dismissed itself the selection was swallowed and the file never loaded. CSVs now load immediately, like Excel files
+- ✅ Fixed being unable to re-select the same file after removing it or after a cancelled selection: the file input is now reset after every selection
+- ✅ Fixed the file picker occasionally being triggered twice by a single click on an upload box
 
 ## What's New in Version 2.3.1 🎉
 

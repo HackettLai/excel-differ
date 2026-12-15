@@ -217,12 +217,12 @@ class ExcelDiffer {
     this.diffResults = null;
 
     // Clear the file name labels in the diff view
-    const fileNameA = document.getElementById('fileNameA');
+    const fileNameA = document.getElementById('fileNameDiffA');
     if (fileNameA) {
       fileNameA.textContent = '';
       fileNameA.title = '';
     }
-    const fileNameB = document.getElementById('fileNameB');
+    const fileNameB = document.getElementById('fileNameDiffB');
     if (fileNameB) {
       fileNameB.textContent = '';
       fileNameB.title = '';
@@ -323,12 +323,12 @@ class ExcelDiffer {
 
     // Show the source file names under the File A / File B selectors,
     // so the comparison direction (A vs B) is always visible
-    const fileNameA = document.getElementById('fileNameA');
+    const fileNameA = document.getElementById('fileNameDiffA');
     if (fileNameA) {
       fileNameA.textContent = this.fileA ? this.fileA.name : '';
       fileNameA.title = this.fileA ? this.fileA.name : '';
     }
-    const fileNameB = document.getElementById('fileNameB');
+    const fileNameB = document.getElementById('fileNameDiffB');
     if (fileNameB) {
       fileNameB.textContent = this.fileB ? this.fileB.name : '';
       fileNameB.title = this.fileB ? this.fileB.name : '';
